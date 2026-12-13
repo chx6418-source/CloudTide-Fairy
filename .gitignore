@@ -1,0 +1,33 @@
+# Local builds and tools
+*.exe
+!/downloads/CloudTide.FairyInput.exe
+*.pdb
+*.new
+bin/
+obj/
+node_modules/
+.vs/
+.vscode/
+__pycache__/
+.venv/
+*.log
+*.tmp
+test-results/
+playwright-report/
+
+# Per-user data and local voice configuration
+*.dat
+*.dat.*
+.env
+.env.*
+*.pem
+*.key
+default_voice.json
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.onnx
+*.pt
+*.pth
+*.safetensors
