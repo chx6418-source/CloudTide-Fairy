@@ -12,11 +12,11 @@ internal sealed partial class FairyInput : Form
     private readonly Label group=new Label(),heading=new Label();
     private readonly Tool hide=new Tool(),close=new Tool();
     private readonly Picture indicator=new Picture();
-    private readonly Tool[] tabs=new Tool[6];
+    private readonly Tool[] tabs=new Tool[7];
     private readonly Tool copy=new Tool();
     private bool folded;
     private DateTime pairUntil;
-    private static readonly string[] headings={"壁纸配对","模型设置","语音朗读","语音输入","对话记忆","常规设置"};
+    private static readonly string[] headings={"壁纸配对","模型设置","语音朗读","语音输入","对话记忆","常规设置","通讯录"};
     private readonly InputEndpoint endpoint;
     private readonly NotifyIcon tray;
     private readonly Panel setup = new Panel(), model = new Panel(), voice = new Panel(), input = new Panel();
@@ -50,6 +50,7 @@ internal sealed partial class FairyInput : Form
     {
         chatTransport=transport;
         store = config;
+        RestoreGain();SetupDaily();
         Text = "Fairy 服务设置";
         Font = UiFont(10);
         AutoScaleMode = AutoScaleMode.None;
@@ -62,7 +63,7 @@ internal sealed partial class FairyInput : Form
         ClientSize=new Size(FullWidth,FullHeight);
         Icon=Icon.ExtractAssociatedIcon(typeof(FairyInput).Assembly.Location);
         BuildShell();
-        pages=new[]{setup,model,voice,input,memoryPage,commonPage};
+        pages=new[]{setup,model,voice,input,memoryPage,commonPage,phonePage};
         foreach(var panel in pages) {
             panel.SetBounds(RailWidth+26,PageTop,528,panel==setup ? 450 : 376);
             panel.Visible=false;
@@ -76,7 +77,7 @@ internal sealed partial class FairyInput : Form
             return (string)Invoke(new Func<WallCommand,string>(ProcessWeb),cmd);
         });
         book=new MemoryBook(store,settings);
-        BuildSettings();BuildPersonal();
+        BuildSettings();BuildPersonal();BuildPhonePage();
         BuildPairing();
         FillSettings();
         LoadPairing();
@@ -87,7 +88,8 @@ internal sealed partial class FairyInput : Form
         } };
         tray.ContextMenuStrip.Items.Add("模型设置", null, (s,e) => OpenPage(1));
         tray.ContextMenuStrip.Items.Add("壁纸配对", null, (s,e) => OpenPage(0));
-        tray.ContextMenuStrip.Items.Add("停止生成和朗读", null, (s,e) => CancelAll());
+        tray.ContextMenuStrip.Items.Add("记忆与状态中心", null, (s,e) => OpenLibrary());
+            tray.ContextMenuStrip.Items.Add("停止生成和朗读", null, (s,e) => CancelAll());
         tray.ContextMenuStrip.Items.Add(new ToolStripSeparator());
         tray.ContextMenuStrip.Items.Add("退出扩展", null, (s,e) => Application.Exit());
         foreach(ToolStripItem item in tray.ContextMenuStrip.Items)
@@ -168,9 +170,9 @@ internal sealed partial class FairyInput : Form
         };
         group.Text="服务设置";group.Font=UiFont(9);group.ForeColor=hint;
         group.SetBounds(23,172,115,23);side.Controls.Add(group);
-        var titles=new[]{"壁纸配对","模型","朗读","语音输入","记忆","常规"};
-        var marks=new[]{Mark.Screen,Mark.Model,Mark.Voice,Mark.Mic,Mark.Chat,Mark.Clock};
-        var rows=new[]{85,198,245,292,339,386};
+        var titles=new[]{"壁纸配对","模型","朗读","语音输入","记忆","常规","通讯录"};
+        var marks=new[]{Mark.Screen,Mark.Model,Mark.Voice,Mark.Mic,Mark.Chat,Mark.Clock,Mark.Phone};
+        var rows=new[]{85,198,245,292,339,386,433};
         for(int i=0;i<tabs.Length;i++) {
             int n=i;
             tabs[i]=ActionAt(side,titles[i],marks[i],Style.Nav,11,rows[i],135,43);
@@ -365,9 +367,10 @@ internal sealed partial class FairyInput : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing && !IsDisposed) {
+                StopPreparingVoices();
             SystemEvents.SessionSwitch-=SessionChanged;
             SystemEvents.PowerModeChanged-=PowerChanged;
-            timer.Dispose();
+            EndDaily();timer.Dispose();
             if(ime!=null)ime.Dispose();
             tips.Dispose();eye.Dispose();desk.Dispose();
             endpoint.Dispose();

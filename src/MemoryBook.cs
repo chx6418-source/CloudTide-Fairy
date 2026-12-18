@@ -6,7 +6,7 @@ using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
-internal sealed class MemoryBook
+internal sealed partial class MemoryBook
 {
     internal sealed class Round {
         public string question {get;set;}
@@ -20,40 +20,54 @@ internal sealed class MemoryBook
         public List<string> Notes=new List<string>();
         // Zero is also the value in notebooks created before 0.4.9.
         public int ContextRounds;
+        public Details Life=new Details();
+        public string Owner="";
     }
     private readonly string file;
+    internal readonly int Limit;
     private Data state;
     internal bool Failed {get;private set;}
-    internal string Notes {get{return String.Join(Environment.NewLine,state.Notes);}}
+    internal string Notes {get{Prune();return String.Join(Environment.NewLine,state.Notes);}}
     internal int Count {get{return state.Recent.Count;}}
-    internal int NoteCount {get{return state.Notes.Count;}}
+    internal int NoteCount {get{Prune();return state.Notes.Count;}}
     internal static string Profile(Settings s)
     {
         if(String.IsNullOrEmpty(s.Model))return "";
         string key=Settings.Endpoint(s.ChatUrl,Settings.ChatPath).AbsoluteUri+"\n"+s.Model+"\n"+s.ChatKey;
+        if(s.Contact!=null)key+="\ncontact/"+s.Contact.SpeakerKey;
         using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-","");
     }
     internal MemoryBook(SettingsStore store,Settings profile)
     {
+        Settings.ValidateRecent(profile.RecentLimit);
+        Limit=profile.RecentLimit;
         string id=Profile(profile);
         if(id==""){state=new Data();return;}
         file=Path.Combine(store.Folder,"memory-"+id+".dat");
         try{
             state=SettingsStore.ReadProtected<Data>(file);
-            if(state.Recent==null || state.Notes==null || state.Recent.Count>6 || state.Notes.Count>32 ||
+            if(state.Recent==null || state.Notes==null || state.Recent.Count>Settings.MaxRecent || state.Notes.Count>32 ||
                 state.Recent.Any(x=>x==null || x.question==null || x.answer==null)) throw new InvalidDataException();
+            Prune();
+            // A smaller preference is not file corruption. Limit what can be
+            // read immediately and persist on the next write to this profile.
+            if(Count>Limit){
+                state.Recent.RemoveRange(0,Count-Limit);
+                state.ContextRounds=Limit;
+            }
         }catch(Exception){Failed=true;state=new Data();}
     }
     private void Commit(List<Round> recent,List<string> notes,int? contextRounds=null)
     {
         CheckReadable();
         if(file==null)throw new UserError("请先保存模型设置，再添加记忆。");
-        var next=new Data{Recent=recent,Notes=notes,ContextRounds=contextRounds??state.ContextRounds};
+        var next=new Data{Recent=recent,Notes=notes,Life=pending??state.Life,ContextRounds=contextRounds??state.ContextRounds,Owner=Path.GetFileName(file)};
+        Clean(next);
         try{SettingsStore.WriteProtected(file,next);}
         catch(Exception){throw new UserError("无法保存本机记忆，请检查目录权限。");}
         // Verify changes to the notebook before acknowledging them to the wallpaper.
         // A normal conversation only changes Recent and needs no extra disk read.
-        if(notes!=state.Notes){
+        if(notes!=state.Notes && (pending==null || !notes.SequenceEqual(state.Notes))){
             try{
                 if(!File.Exists(file) || !SettingsStore.ReadProtected<Data>(file).Notes.SequenceEqual(notes))
                     throw new InvalidDataException();
@@ -62,12 +76,12 @@ internal sealed class MemoryBook
                 throw new UserError("无法核对已写入的长期记忆。请重启扩展后查看，原文件已保留。");
             }
         }
-        state=next;
+        state=next;LastWrite=DateTime.Now;
     }
     internal void SaveNotes(string text)
     {
         var rows=text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries).Select(x=>x.Trim())
-            .Where(x=>x.Length>0).Distinct(StringComparer.Ordinal).ToList();
+            .Where(x=>x.Length>0).GroupBy(Canonical).Select(g=>g.First()).ToList();
         if(rows.Count>32 || rows.Any(x=>x.Length>512) || String.Join("\r\n",rows).Length>4096)
             throw new UserError("最多 32 条记忆，每条 512 字，总计 4096 字。");
         Commit(state.Recent,rows);
@@ -80,35 +94,43 @@ internal sealed class MemoryBook
             var item=state.Recent[i];
             chars+=item.question.Length+item.answer.Length;
             if(chars>65536)break;
-            turns.Insert(0,new Turn(item.question,item.answer,item.continuation));
+            turns.Add(new Turn(item.question,item.answer,item.continuation));
         }
+        turns.Reverse();
         return turns;
     }
-    // While the six-round notebook rolls, drop the three oldest rounds
-    // together from the outbound window. Its remaining prefix then stays
-    // unchanged through two appends. An older reference can still use all six.
-    private int Window {get{return state.ContextRounds==5 || state.ContextRounds==6 ? state.ContextRounds : 4;}}
+    // Move the start every third turn to reuse the same prompt prefix.
+    private int Window {get{return state.ContextRounds>=Limit-2 && state.ContextRounds<=Limit ? state.ContextRounds : Limit-2;}}
     private static readonly Regex Earlier=new Regex(
-        @"之前|先前|前面|此前|最早|最初|开头|一开始|刚开始|上上|往前|前文|上文|回顾|回忆|还记得|早些|早先|[123456一二三四五六]轮前|刚刚说过|"+
-        @"(?:上|前|第|最近|倒数第?)\s*(?:[一二两三四五六几123456]|所有|全部)\s*(?:个|次|条|句|轮|段|问)|"+
+        @"之前|先前|前面|此前|最早|最初|开头|一开始|刚开始|上上|往前|前文|上文|回顾|回忆|还记得|早些|早先|[零一二两三四五六七八九十百千0-9]{1,8}\s*(?:轮|条|句)前|刚刚说过|"+
+        @"(?:上|前|第|最近|倒数第?)\s*(?:[零一二两三四五六七八九十百千几0-9]{1,8}|所有|全部)\s*(?:个|次|条|句|轮|段|问)|"+
         @"(?:全部|所有|之前的|完整|整个)(?:的)?(?:对话|聊天|上下文|记录)|\b(?:earlier|previously|first (?:question|message)|at the start|few turns ago|so far)\b",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     internal List<Turn> HistoryFor(string input)
     {
         var all=History();
-        if(all.Count<=Window || Count<6 || Earlier.IsMatch(input) || MemoryTools.Personal(input))return all;
+        if(all.Count<=Window || Count<Limit || Earlier.IsMatch(input) || MemoryTools.Personal(input))return all;
         return all.GetRange(all.Count-Window,Window);
     }
     internal void RememberRound(string question,string answer,string continuation=null)
     {
-        var rounds=state.Recent.Skip(Math.Max(0,Count-5)).ToList();
+        var rounds=state.Recent.Skip(Math.Max(0,Count+1-Limit)).ToList();
         rounds.Add(new Round{question=question,answer=answer,continuation=continuation});
         // Advance only as part of a successful, durable write. Reopening,
         // cancellation, failed requests and edits to notes leave it alone.
-        int next=Count<5?0:Count==5?6:Window==6?4:Window+1;
-        Commit(rounds,state.Notes,next);
+        int next=Count<Limit-1?0:Count==Limit-1?Limit:Window==Limit?Limit-2:Window+1;
+        Track(question,rounds,next);
+        // The private protocol payload is never saved. Retain only complete
+        // recent continuations within one provider-sized budget in RAM.
+        int remaining=262144;
+        for(int i=rounds.Count-1;i>=0;i--){
+            var item=rounds[i];
+            if(item.continuation==null)continue;
+            remaining-=item.continuation.Length;
+            if(remaining<0)item.continuation=null;
+        }
     }
-    internal void ClearRecent(){if(Count!=0)Commit(new List<Round>(),state.Notes,0);}
+    internal void ClearRecent(){if(file!=null)EraseRecent();}
     internal static void ForgetProfiles(SettingsStore store)
     {
         if(!Directory.Exists(store.Folder))return;
@@ -162,7 +184,7 @@ internal sealed class MemoryBook
     internal string[] ReadNotes()
     {
         CheckReadable();
-        return state.Notes.ToArray();
+        Prune();LastRead=DateTime.Now;return state.Notes.ToArray();
     }
     internal string PreviousUser()
     {
@@ -183,7 +205,7 @@ internal sealed class MemoryBook
         string note=Regex.Replace(text,@"[\r\n]+"," ").Trim();
         if(note=="")throw new UserError("在「记住」后面写下希望我保留的内容。");
         if(note.Length>512)throw new UserError("单条记忆最多 512 字，请缩短后再保存。");
-        int n=state.Notes.IndexOf(note);
+        Prune();int n=state.Notes.FindIndex(x=>Canonical(x)==Canonical(note));
         added=n<0;
         if(!added)return n+1;
         SaveNotes(Notes+"\r\n"+note);
@@ -193,7 +215,7 @@ internal sealed class MemoryBook
     // assistant output nor search results are interpreted as commands.
     internal string Command(string input)
     {
-        string text=Instruction(input);
+        Prune();string text=Instruction(input);
         if(ReadRequest(text)){
             var rows=ReadNotes();
             return rows.Length==0?"目前没有长期记忆。用「记住…」添加一条。":String.Join("\n",rows.Select((x,i)=>(i+1)+"．"+x));

@@ -1,22 +1,32 @@
 $ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$output = Join-Path $PSScriptRoot 'CloudTide.FairyInput.exe'
+$output = Join-Path $PSScriptRoot 'downloads\CloudTide.FairyInput.exe'
 $speech = Get-ChildItem (Join-Path $env:SystemRoot 'Microsoft.NET\assembly\GAC_MSIL\System.Speech') -Filter 'System.Speech.dll' -Recurse | Select-Object -First 1
 if (-not $speech) { throw 'System.Speech.dll is missing. Install .NET Framework 4.8.' }
-$sourceDir = Join-Path $PSScriptRoot 'src'
-$files = @('Program.cs','FairyInput.cs','Appearance.cs','Illustrations.cs','Preferences.cs','Conversation.cs','WallpaperInput.cs','InputEndpoint.cs','Settings.cs','Provider.cs','Audio.cs','Microphone.cs') | ForEach-Object { Join-Path $sourceDir $_ }
-$files += Join-Path $sourceDir 'CosyVoice.cs'
-$files += Join-Path $sourceDir 'Playback.cs'
-$files += Join-Path $sourceDir 'WebSearch.cs'
-$files += Join-Path $sourceDir 'SearchTool.cs'
-$files += Join-Path $sourceDir 'ApiRequest.cs'
-$files += Join-Path $sourceDir 'MemoryBook.cs'
-$files += Join-Path $sourceDir 'MemoryTools.cs'
-$files += Join-Path $sourceDir 'FunctionCalls.cs'
-$files += Join-Path $sourceDir 'DesktopStartup.cs'
-$files += Join-Path $sourceDir 'Pairing.cs'
-$files += Join-Path $sourceDir 'Personal.cs'
-$worker = Join-Path $sourceDir 'fairy_cosy.py'
+$files = @('Program.cs','FairyInput.cs','Appearance.cs','Illustrations.cs','Preferences.cs','Conversation.cs','WallpaperInput.cs','InputEndpoint.cs','Settings.cs','Provider.cs','Audio.cs','Microphone.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\\$_" }
+$files += Join-Path $PSScriptRoot 'src\CosyVoice.cs'
+$files += Join-Path $PSScriptRoot 'src\Playback.cs'
+$files += Join-Path $PSScriptRoot 'src\WebSearch.cs'
+$files += Join-Path $PSScriptRoot 'src\SearchTool.cs'
+$files += Join-Path $PSScriptRoot 'src\ApiRequest.cs'
+$files += Join-Path $PSScriptRoot 'src\MemoryBook.cs'
+$files += Join-Path $PSScriptRoot 'src\MemoryTools.cs'
+$files += Join-Path $PSScriptRoot 'src\FunctionCalls.cs'
+$files += Join-Path $PSScriptRoot 'src\ExpressionStream.cs'
+$files += Join-Path $PSScriptRoot 'src\DesktopStartup.cs'
+$files += Join-Path $PSScriptRoot 'src\Pairing.cs'
+$files += Join-Path $PSScriptRoot 'src\Personal.cs'
+$files += Join-Path $PSScriptRoot 'src\Contacts.cs'
+$files += Join-Path $PSScriptRoot 'src\CallScript.cs'
+$files += Join-Path $PSScriptRoot 'src\PhonePage.cs'
+$files += Join-Path $PSScriptRoot 'src\PhoneCall.cs'
+$files += Join-Path $PSScriptRoot 'src\CallerVoice.cs'
+$files += Join-Path $PSScriptRoot 'src\CallerAudioPage.cs'
+$files += Join-Path $PSScriptRoot 'src\FishAudio.cs'
+$files += Join-Path $PSScriptRoot 'src\FishPage.cs'
+$files += 'Daily.cs','VoiceDesk.cs','Library.cs','Life.cs' | ForEach-Object { Join-Path $PSScriptRoot "src\\$_" }
+$recognizer = Join-Path $PSScriptRoot 'src\fairy_reference.py'
+$worker = Join-Path $PSScriptRoot 'src\fairy_cosy.py'
 $references = @('/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Security.dll',
                 '/reference:System.Web.Extensions.dll','/reference:System.Net.Http.dll',"/reference:$($speech.FullName)")
 $eye = (Resolve-Path (Join-Path $PSScriptRoot 'assets\fairy-icon.png')).Path
@@ -62,7 +72,7 @@ try {
         $writer.Dispose()
         $source.Dispose()
     }
-    & $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ $references "/win32icon:$icon" "/resource:$eye,Eye" "/resource:$workshop,Workshop" "/resource:$worker,Fairy.Cosy" "/out:$output" $files
+    & $compiler /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ $references "/win32icon:$icon" "/resource:$eye,Eye" "/resource:$workshop,Workshop" "/resource:$worker,Fairy.Cosy" "/resource:$recognizer,Fairy.Reference" "/out:$output" $files
     if ($LASTEXITCODE -ne 0) { throw 'Failed to build the CT-003 input extension.' }
 } finally {
     if (Test-Path -LiteralPath $icon) { Remove-Item -LiteralPath $icon -Force }

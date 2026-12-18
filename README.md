@@ -4,9 +4,11 @@
 
 # CloudTide Fairy
 
+0.6.0 新艾利都的日常支持角色留言、预约回电、独立记忆、七种场景、语音插话及运行状态中心。详细操作见使用手册。
+
 在 Wallpaper Engine 的录像店工作间里唤醒 Fairy，直接从桌面和她聊天。
 
-**[下载 Windows x64 版 0.4.16](https://github.com/chx6418-source/CloudTide-Fairy/raw/refs/heads/main/downloads/CloudTide.FairyInput.exe)** · [订阅 CT-003 壁纸](https://steamcommunity.com/sharedfiles/filedetails/?id=3855403456) · [使用手册](docs/guide.md) · [校验值](downloads/SHA256SUMS.txt)
+**[下载 Windows x64 版 0.6.0](https://github.com/chx6418-source/CloudTide-Fairy/raw/refs/heads/main/downloads/CloudTide.FairyInput.exe)** · [订阅 CT-003 壁纸](https://steamcommunity.com/sharedfiles/filedetails/?id=3855403456) · [使用手册](docs/guide.md) · [校验值](downloads/SHA256SUMS.txt)
 
 </div>
 
@@ -20,7 +22,7 @@
 4. **唤醒 Fairy**。在 5 分钟内双击桌面中央的显示器，等 Fairy 完全出现，再双击画面下方的键盘。如果中央屏已经显示 Fairy，直接双击键盘。首次连接成功后，保留壁纸属性即可沿用配对。
 5. **开始聊天**。在键盘位置输入一句话，按 Enter 发送。Shift + Enter 换行，Esc 收起输入框并保留草稿。回复会出现在中央屏幕下方，点击字幕可以中止生成或朗读。
 
-> 创意工坊订阅版请用上面的配对码完成首次连接。0.4.16 的自动配对仅识别主屏上指定目录中的本地 CT-003 工程。
+> 创意工坊订阅版请用上面的配对码完成首次连接。0.6.0 的自动配对仅识别主屏上指定目录中的本地 CT-003 工程。
 
 ## 在扩展里可以设置什么
 

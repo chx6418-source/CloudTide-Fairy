@@ -27,6 +27,7 @@ internal static class Integration
             var dc=g.GetHdc();
             try { Assert(PrintWindow(form.Handle,dc,2),"voice settings preview"); }
             finally { g.ReleaseHdc(dc); }
+            if(name.StartsWith("daily-"))form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height));
             bitmap.Save(Path.Combine(directory,name),System.Drawing.Imaging.ImageFormat.Png);
         }
     }
@@ -142,12 +143,27 @@ internal static class Integration
                             }
                             if(cmd=="setup"){
                                 Assert(Get<TextBox>("pairing").UseSystemPasswordChar,"pairing code visible");
-                                Assert(Get<NotifyIcon>("tray").ContextMenuStrip.Items.Count==5,"tray menu");
+                                Assert(Get<NotifyIcon>("tray").ContextMenuStrip.Items.Count==6 && Get<NotifyIcon>("tray").ContextMenuStrip.Items[2].Text=="记忆与状态中心","tray menu");
                                 var nav=Get<Button[]>("tabs");
-                                Assert(nav.Length==6,"memory and startup preference pages missing");
+                                Assert(nav.Length==7,"memory, startup and contact pages");
                                 nav[4].PerformClick();
                                 Assert(Get<TextBox>("notesBox").Visible,"memory editor");
                                 Assert(Get<CheckBox>("memoryToolSwitch").Checked,"new model tools default");
+                                if(args.Length>3 && args[3]=="--calls"){
+                                    var field=form.GetType().GetField("recentLimit",flags);
+                                    Assert(field!=null && Get<TextBox>("recentLimit").Visible,"editable recent history limit");
+                                    var limit=Get<TextBox>("recentLimit");
+                                    Assert(limit.Text=="6","old default length");
+                                    foreach(var invalid in new[]{"","5","6.5","记录","1025","10240"}){
+                                        limit.Text=invalid;
+                                        Call("SaveSettings");
+                                        Assert(Get<bool>("dirty") && Get<Label>("status").Text.Contains("1024") &&
+                                            !File.Exists(Path.Combine(args[2],"services.dat")),"invalid retention blocked");
+                                    }
+                                    limit.Text="1024";
+                                    CaptureVoicePage("memory-maximum.png");
+                                    Call("FillSettings");Assert(limit.Text=="6" && !Get<bool>("dirty"),"undo length change");
+                                }
                                 nav[5].PerformClick();
                                 Assert(Get<CheckBox>("loginSwitch").Visible,"automatic startup setting");
                                 Assert(Get<CheckBox>("autoWebSwitch").Visible && Get<CheckBox>("autoWebSwitch").Checked,"on-demand web setting");
@@ -173,6 +189,7 @@ internal static class Integration
                                 Page(3);
                                 Page(2);
                                 var buttons=Get<Button[]>("choices");
+                                Assert(buttons.Any(b=>b.Text.Contains("Fish")),"Fish Audio speech entry");
                                 buttons[1].PerformClick();
                                 Assert(Get<Panel>("api").Visible && mode.SelectedIndex==1,"speech API layout");
                                 buttons[2].PerformClick();
@@ -188,11 +205,145 @@ internal static class Integration
                                 CaptureVoicePage();
                                 buttons[3].PerformClick();
                                 Assert(!Get<Button>("preview").Visible && mode.SelectedIndex==3,"silent layout");
+                                if(args.Length>3 && args[3]=="--fish"){
+                                    buttons[5].PerformClick();
+                                    var service=Get<ComboBox>("fishSource");
+                                    Assert(Get<TextBox>("fishKey").Visible && Get<TextBox>("fishKey").UseSystemPasswordChar &&
+                                        service.SelectedIndex==0 && Get<Button>("preview").Visible,"Fish cloud page and masked key");
+                                    Get<TextBox>("fishKey").Text="cloud-fixture";
+                                    Get<TextBox>("fishVoice").Text="fairy-cloud";
+                                    CaptureVoicePage("fish-cloud.png");
+                                    service.SelectedIndex=1;
+                                    Get<TextBox>("fishLocalKey").Text="old";
+                                    Get<TextBox>("fishServer").Text=args[1]+"/v1/tts";
+                                    Assert(Get<TextBox>("fishLocalKey").Text=="" && Get<TextBox>("fishKey").Text=="cloud-fixture",
+                                        "changing server clears only the old local credential");
+                                    Get<TextBox>("fishLocalKey").Text="private-fixture";
+                                    Get<TextBox>("fishLocalVoice").Text="fairy-local";
+                                    CaptureVoicePage("fish-local.png");
+                                    Page(6);var list=Get<ComboBox>("contactList");list.SelectedIndex=5;
+                                    Get<CheckBox>("liveCall").Checked=true;
+                                    Get<TextBox>("personGreeting").Text="片场休息中。";
+                                    Get<Button>("soundTab").PerformClick();
+                                    var sound=Get<ComboBox>("contactSound");
+                                    sound.SelectedIndex=4;
+                                    Assert(Get<TextBox>("callerFishKey").Text=="cloud-fixture" && Get<TextBox>("callerFishKey").UseSystemPasswordChar,
+                                        "per-caller encrypted cloud credentials mirrored");
+                                    Get<TextBox>("personFishVoice").Text="robin-cloud";
+                                    CaptureVoicePage("fish-person-cloud.png");
+                                    sound.SelectedIndex=5;
+                                    Assert(Get<TextBox>("callerFishServer").Text==args[1]+"/v1/tts" &&
+                                        Get<TextBox>("callerFishLocalKey").Text=="private-fixture","mirrored local endpoint");
+                                    Call("SaveSettings");Assert(Get<bool>("dirty"),"no Fairy voice fallback");
+                                    Get<TextBox>("personFishLocalVoice").Text="robin-local";
+                                    CaptureVoicePage("fish-person-local.png");
+                                    list.SelectedIndex=0;
+                                    Assert(Get<TextBox>("personFishLocalVoice").Text=="" && Get<TextBox>("personFishVoice").Text=="","separate contact IDs");
+                                    list.SelectedIndex=5;
+                                }
+                                if(args.Length>3 && args[3]=="--calls"){
+                                    Get<TextBox>("recentLimit").Text="1024";
+                                    Get<CheckBox>("microphone").Checked=true;
+                                    Get<TextBox>("asrUrl").Text=args[1]+"/v1";
+                                    Get<TextBox>("asrModel").Text="fixture-transcriber";
+                                    Get<TextBox>("speechUrl").Text=args[1]+"/v1";
+                                    Get<TextBox>("speechModel").Text="fixture";
+                                    Get<TextBox>("speechVoice").Text="fairy-voice";
+                                    Get<TextBox>("speechKey").Text="local-test";
+                                    Page(6);
+                                    var list=Get<ComboBox>("contactList");
+                                    Assert(list.Items.Count==7,"seven default contacts");
+                                    var live=Get<CheckBox>("liveCall");
+                                    Assert(!live.Checked,"no default synthesis");
+                                    live.Checked=true;
+                                    list.SelectedIndex=1;
+                                    Assert(!live.Checked,"live opt-in is per contact");
+                                    string wav=Path.Combine(args[2],"example.wav");
+                                    Call("AddRecordings",(object)new[]{wav,wav,Path.Combine(args[2],"second.wav")});
+                                    Assert(Get<ComboBox>("originals").Items.Count==2,"deduplicated originals");
+                                    CaptureVoicePage("phone-originals.png");
+                                    Get<Button>("useOriginal").PerformClick();
+                                    Assert(live.Checked && Get<ComboBox>("contactSound").SelectedIndex==3,"one click original voice opt-in");
+                                    CaptureVoicePage("phone-auto-start.png");
+                                    live.Checked=false;
+                                    list.SelectedIndex=3;Assert(Get<TextBox>("personAliases").Text.Contains("李瞬光"),"alias");
+                                    Assert(!live.Checked,"new contact is original by default");
+                                    live.Checked=true;
+                                    var choice=Get<ComboBox>("personChoice");
+                                    var intro=Get<TextBox>("personGreeting");
+                                    var examples=Get<TextBox>("personExamples");
+                                    var persona=Get<TextBox>("personPersona");
+                                    Assert(choice.Visible && choice.SelectedIndex==0 && choice.Items.Count==3 &&
+                                        intro.Text.Contains("师姐")&&!intro.Text.Contains("绳匠"),"Ye neutral default");
+                                    string neutral=intro.Text;
+                                    choice.SelectedIndex=1;Assert(intro.Text.Contains("小师弟"),"brother opening");
+                                    choice.SelectedIndex=2;Assert(intro.Text.Contains("小师妹"),"sister opening");
+                                    intro.Text="自定义开头";choice.SelectedIndex=0;
+                                    Assert(intro.Text=="自定义开头","retain a user opening");
+                                    Get<Button>("resetGreeting").PerformClick();Assert(intro.Text==neutral,"restore opening only");
+                                    CaptureVoicePage("phone-identity.png");
+                                    Get<Button>("roleTab").PerformClick();
+                                    Assert(persona.Visible && persona.Text.Contains("二师姐"),"role tab");
+                                    CaptureVoicePage("phone-persona.png");
+                                    Get<Button>("samplesTab").PerformClick();
+                                    string sample=examples.Text;
+                                    Assert(examples.Visible && sample.Contains("师姐") && !sample.Contains("绳匠"),"example tab");
+                                    CaptureVoicePage("phone-examples.png");
+                                    examples.Clear();Get<Button>("resetSamples").PerformClick();
+                                    Assert(examples.Text==sample,"reset samples only");
+                                    list.SelectedIndex=4;
+                                    Assert(examples.Visible && examples.Text.Contains("艾尔妲"),"examples follow recipient");
+                                    Get<Button>("identityTab").PerformClick();
+                                    choice.SelectedIndex=1;
+                                    Assert(intro.Text.Contains("林德薇恩") && examples.Text.Contains("林德薇恩"),"second speaker");
+                                    choice.SelectedIndex=2;
+                                    Assert(intro.Text.Contains("德蕾琪娜") && examples.Text.Contains("德蕾琪娜"),"third speaker");
+                                    CaptureVoicePage("phone-sun.png");
+                                    list.SelectedIndex=3;
+                                    Assert(intro.Text==neutral && examples.Text==sample,"return to Ye without leakage");
+                                    Get<Button>("soundTab").PerformClick();
+                                    Get<ComboBox>("contactSound").SelectedIndex=1;
+                                    CaptureVoicePage("phone-local.png");
+                                    Get<ComboBox>("contactSound").SelectedIndex=0;
+                                    Get<Button>("addPerson").PerformClick();
+                                    Assert(!live.Checked,"custom contact is original by default");
+                                    live.Checked=true;
+                                    Get<TextBox>("personName").Text="小满";
+                                    Get<TextBox>("personAliases").Text="李瞬光";
+                                    Get<TextBox>("personPersona").Text="在六分街经营一家小小的花店。";
+                                    Get<TextBox>("personGreeting").Text="花店打烊啦。";
+                                    Get<Button>("samplesTab").PerformClick();
+                                    Assert(examples.Visible && examples.Text=="" && !Get<Button>("resetSamples").Visible,"blank custom examples");
+                                    examples.Text="你　今天有花吗？\r\n小满　有一束小雏菊。";
+                                    Call("SaveSettings");Assert(Get<bool>("dirty"),"reject duplicate alias");
+                                    Get<TextBox>("personAliases").Text="花店老板、阿满";
+                                    Get<Button>("soundTab").PerformClick();
+                                    Get<ComboBox>("contactSound").SelectedIndex=2;
+                                    Assert(Get<TextBox>("callerModel").Text=="fixture" &&
+                                        Get<TextBox>("callerKey").UseSystemPasswordChar,"shared API config and masked key");
+                                    Get<TextBox>("callerApi").Text=args[1]+"/changed";
+                                    Assert(Get<TextBox>("speechKey").Text=="" && Get<TextBox>("callerKey").Text=="","old API key discarded");
+                                    Get<TextBox>("callerApi").Text=args[1]+"/v1";
+                                    Get<TextBox>("callerKey").Text="local-test";
+                                    Assert(mode.SelectedIndex==3 && Get<TextBox>("speechVoice").Text=="fairy-voice","caller does not change Fairy mode or ID");
+                                    Get<TextBox>("personVoiceId").Text="voice-xiaoman";
+                                    CaptureVoicePage("phone-api.png");
+                                    list.SelectedIndex=0;list.SelectedIndex=list.Items.Count-1;
+                                    Assert(Get<TextBox>("personVoiceId").Text=="voice-xiaoman","preserved contact edits");
+                                }
                                 Call("SaveSettings");
                                 Assert(File.Exists(Path.Combine(args[2],"services.dat")),"save");
                                 Page(1);
                                 Get<TextBox>("chatUrl").Text=args[1]+"/new";
                                 Call("FillSettings");
+                                if(args.Length>3 && args[3]=="--fish"){
+                                    Assert(Get<ComboBox>("fishSource").SelectedIndex==1 && Get<TextBox>("fishVoice").Text=="fairy-cloud" &&
+                                        Get<TextBox>("fishLocalVoice").Text=="fairy-local" && Get<TextBox>("personFishVoice").Text=="robin-cloud" &&
+                                        Get<TextBox>("personFishLocalVoice").Text=="robin-local" && !Get<bool>("dirty"),"independent Fish IDs saved and restored");
+                                }
+                                if(args.Length>3&&args[3]=="--calls")Assert(Get<ComboBox>("contactList").Items.Count==8,"contacts persisted");
+                                if(args.Length>3&&args[3]=="--calls")Assert(Get<TextBox>("recentLimit").Text=="1024" &&
+                                    Get<Label>("recentCount").Text.Contains("1024"),"saved upper bound active in UI");
                                 if(web!=null){
                                     Assert(Get<ComboBox>("effort").Text=="低" && !Get<bool>("dirty"),"restored DeepSeek effort");
                                     CaptureVoicePage("model-deepseek.png");
@@ -204,6 +355,67 @@ internal static class Integration
                                 Assert(!form.Visible && (input==null||!input.Visible),"unexpected settings="+form.Visible+
                                     " visible editor="+(input!=null&&input.Visible));
                             }
+                            if(cmd=="prepareLocal"){
+                                form.Show();Page(6);
+                                var list=Get<ComboBox>("contactList");
+                                list.SelectedIndex=1;
+                                Get<TextBox>("cosyRoot").Text=Environment.GetEnvironmentVariable("CT003_TEST_VOICE_ROOT");
+                                Call("AddRecordings",(object)new[]{Path.Combine(args[2],"voice-example.wav")});
+                                Get<Button>("useOriginal").PerformClick();
+                                Call("SaveSettings");Assert(!Get<bool>("dirty"),"automatic voice save");
+                                Assert(Get<object>("backgroundVoice")!=null,"voice analysis after save");
+                            }
+                            if(cmd=="voiceReady"){
+                                Assert(Get<object>("backgroundVoice")==null,"background task unfinished");
+                                var words=Get<TextBox>("autoWords");
+                                Assert(!words.ReadOnly && words.Text.Length>=5,"local transcript was not filled in");
+                                words.Text="你好，这是一段来自本机的语音试听。今天我很高兴收到你的来电。";
+                                Call("SaveSettings");Call("FillSettings");
+                                Get<Button>("soundTab").PerformClick();
+                                Assert(Get<object>("backgroundVoice")==null && words.Text.Contains("本机"),"correction survives reload without recognition");
+                                CaptureVoicePage("phone-automatic.png");
+                                Get<CheckBox>("liveCall").Checked=false;
+                                Get<ComboBox>("originals").SelectedIndex=2;
+                                Get<Button>("dropOriginal").PerformClick();
+                                Call("SaveSettings");Call("FillSettings");
+                                Assert(!Get<bool>("dirty") && !Get<CheckBox>("liveCall").Checked,"restore original-only contact");
+                                Page(0);form.Hide();
+                            }
+                            if(cmd=="library"){
+                                Call("OpenLibrary");
+                                var originalWindow=form;
+                                try{
+                                    form=Get<Form>("library");
+                                    Assert(form.Visible,"memory library opens");
+                                    CaptureVoicePage("daily-memory.png");
+                                    var page=form.Controls.OfType<Panel>().First(x=>x.Controls.OfType<Button>().Any(b=>b.Text=="运行状态"));
+                                    page.Controls.OfType<Button>().First(b=>b.Text=="运行状态").PerformClick();
+                                    CaptureVoicePage("daily-status.png");form.Close();
+                                }finally{form=originalWindow;}
+                            }
+                            if(cmd=="interruptFixture"){
+                                // Feed a synthetic WAV after pausing, never open the microphone.
+                                Call("PauseForInterruption");
+                                Assert(Get<string>("barge")=="recording","not speaking");
+                                Call("TranscribeInterruption",(object)File.ReadAllBytes(Path.Combine(args[2],"example.wav")));
+                            }
+                            if(cmd=="voiceTranscript"){
+                                // Only the physical microphone is substituted. Feed silent audio
+                                // to the same transcription, draft and acknowledgement path as release.
+                                Call("TranscribeRecording",(object)File.ReadAllBytes(Path.Combine(args[2],"example.wav")));
+                            }
+                            if(cmd=="secondOriginal" || cmd=="firstOriginal"){
+                                var next=Get<System.Collections.Generic.Dictionary<string,int>>("nextRecording");
+                                Assert(next["nicole"]==(cmd=="secondOriginal"?1:0),"recordings advance on completion and loop");
+                            }
+                            if(cmd=="offlineCalls"){
+                                Get<TextBox>("chatUrl").Clear();Get<TextBox>("chatKey").Clear();
+                                Get<TextBox>("modelName").Clear();
+                                Get<ComboBox>("contactList").SelectedIndex=Get<ComboBox>("contactList").Items.Count-1;
+                                Get<CheckBox>("liveCall").Checked=false;
+                                Call("AddRecordings",(object)new[]{Path.Combine(args[2],"example.wav")});
+                                Call("SaveSettings");Assert(!Get<bool>("dirty"),"offline save");
+                            }
                             if(cmd=="modelChange") {
                                 Get<TextBox>("modelName").Text="ct-fixture-2";
                                 Call("SaveSettings");
@@ -211,6 +423,13 @@ internal static class Integration
                             if(cmd=="enableLocal") {
                                 Get<TextBox>("cosyRoot").Text=args[3];
                                 mode.SelectedIndex=4;
+                                if(File.Exists(Path.Combine(args[2],"voice-example.wav"))){
+                                    Get<ComboBox>("contactList").SelectedIndex=1;
+                                    Call("AddRecordings",(object)new[]{Path.Combine(args[2],"voice-example.wav")});
+                                    Get<ComboBox>("contactSound").SelectedIndex=3;
+                                    Get<CheckBox>("liveCall").Checked=true;
+                                    Get<TextBox>("personGreeting").Text="你好，能听到吗？";
+                                }
                                 Call("SaveSettings");
                                 Assert(!Get<bool>("dirty"),"saved local voice");
                             }

@@ -94,6 +94,8 @@ internal static class Checks
         CheckDialogueStyle(store);
         await CheckUsage();
         CheckContext(store,s);
+        CheckRetention(store);
+        CheckFishSettings(store);
         CheckPersonal(store,s);
         await CheckMemoryTools(store,s);
         store.Save(s);
@@ -154,6 +156,7 @@ internal static class Checks
         Audio.CheckWave(clip);
         Verify(clip.Length > 16000 && clip.Skip(128).Any(x=>x>10), "Windows synthesis "+chinese+" "+clip.Length+" bytes");
         File.WriteAllBytes(Path.Combine(dir,"voice.wav"),clip);
+        await FishChecks.Run(url,clip);
         await CheckStreamedQuotes(url);
         var pieces = new List<string>();
         var turns = new List<Turn>();
@@ -178,6 +181,22 @@ internal static class Checks
             Verify(queue.Error == null && String.Join("|",spoken) == "第一句。|第二句！","ordered per-sentence speech");
         }
         Verify(await Provider.Chat(s,turns,"下文",part=>{},token) == "收到", "JSON fallback with previous turn");
+          var displays=new StringBuilder();
+          var faceChanges=new List<string>();
+          Action<string> onMark=name=>faceChanges.Add(name+"@"+displays.Length);
+          var marked=await Provider.Chat(s,turns,"表情回传",part=>displays.Append(part),token,expression:onMark);
+          Verify(marked=="第一句。第二句！" && displays.ToString()==marked &&
+              String.Join("|",faceChanges)=="gentle@0|joy@4","split expression markers are separated from streaming text and history");
+          await Reject(()=>Provider.Chat(s,turns,"仅表情",part=>{},token,expression:onMark),"empty expression-only reply");
+          string fixture="[[eye:warm]]好💙。[[EYE: calm ]]看[链接](url)和[[列表]]。[[eye:unknown_1]]结尾[";
+          for(int cut=0;cut<=fixture.Length;cut++){
+              displays.Clear();faceChanges.Clear();
+              var filter=new ExpressionStream(part=>displays.Append(part),onMark);
+              filter.Feed(fixture.Substring(0,cut));filter.Feed(fixture.Substring(cut));filter.Finish();
+              if(displays.ToString()!="好💙。看[链接](url)和[[列表]]。结尾[" || String.Join("|",faceChanges)!="warm@0|calm@4")
+                  throw new Exception("expression chunk boundary "+cut);
+          }
+          Verify(true,"all expression splits, unknown cues, UTF-16 and Markdown");
         s.Mode = OutputMode.Local;
         var wave = await Provider.Speak(s,"本地", token);
         Audio.CheckWave(wave);
@@ -472,6 +491,86 @@ internal static class Checks
         Verify(web.Topic!="" && json.Serialize(((List<object>)a["messages"])[0])==json.Serialize(((List<object>)b["messages"])[0])
             && json.Serialize(a["tools"])==json.Serialize(b["tools"]),"short follow-up keeps the system and tool prefix");
         MemoryBook.ForgetProfiles(store);
+    }
+    private static void CheckFishSettings(SettingsStore store) {
+        var s=new Settings{Mode=OutputMode.Fish,FishKey="fish-secret",FishVoice="fairy-id",
+            FishServer="http://127.0.0.1:8080",FishLocalVoice="studio",FishLocalKey="local-secret"};
+        s.Contacts[0].Voice="fish-cloud";
+        s.Contacts[0].Live=true;
+        s.Contacts[0].FishVoice="anby-only";
+        s.Contacts[1].Voice="fish-local";
+        s.Contacts[1].Live=true;
+        s.Contacts[1].FishLocalVoice="nicole-local";
+        store.Save(s);s=store.Load();
+        var disk=Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(store.Folder,"services.dat")));
+        Verify(s.Mode==OutputMode.Fish && !s.FishLocal && s.FishKey=="fish-secret" && s.FishLocalKey=="local-secret" &&
+            s.FishVoice=="fairy-id" && s.FishLocalVoice=="studio" && s.Contacts[0].FishVoice=="anby-only" &&
+            s.Contacts[1].FishLocalVoice=="nicole-local" && !disk.Contains("fish-secret") && !disk.Contains("local-secret"),
+            "encrypted Fish cloud and local voices survive restart");
+        store.Forget();
+    }
+    private static void CheckRetention(SettingsStore store) {
+        var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
+        Func<int,Settings> setup=n=>serializer.Deserialize<Settings>(
+            "{\"Model\":\"length-test\",\"ChatUrl\":\"http://127.0.0.1:1\",\"RecentLimit\":"+n+"}");
+        var s=setup(12);
+        store.Save(s);
+        var book=new MemoryBook(store,store.Load());
+        book.SaveNotes("保留这一条");
+        for(int i=1;i<=13;i++)book.RememberRound("问"+i,"答"+i);
+        book=new MemoryBook(store,store.Load());
+        Verify(!book.Failed && book.Count==12 && book.History().First().Question=="问2" &&
+            book.History().Last().Answer=="答13","custom limit survives encrypted restart and rolls off only one pair");
+        foreach(int want in new[]{10,11,12}){
+            var slice=book.HistoryFor("继续");
+            Verify(slice.Count==want && slice.First().Question=="问4" && book.HistoryFor("第十轮说了什么").Count==12 &&
+                book.HistoryFor("10轮前聊了什么").Count==12,"prefix reuse and full recall with custom length "+want);
+            book.RememberRound("问"+(want+4),"答"+(want+4));
+        }
+        var call=new MemoryBook(store,s.Contacts[0].Profile(s));
+        for(int i=1;i<=14;i++)call.RememberRound("独立通话"+i,"收到");
+        Verify(call.Count==12 && call.History().First().Question=="独立通话3" && call.Notes=="" &&
+            new MemoryBook(store,s).History().First().Question=="问5","calls inherit the limit but not Fairy history");
+        foreach(int n in new[]{-1,0,5,1025,10000}){
+            bool rejected=false;
+            try{store.Save(setup(n));}catch(UserError){rejected=true;}
+            Verify(rejected && new MemoryBook(store,store.Load()).Count==12,"invalid limit keeps previous setting "+n);
+        }
+        store.Save(setup(6));
+        book=new MemoryBook(store,store.Load());
+        Verify(!book.Failed && book.Count==6 && book.History().First().Question=="问11" && book.Notes=="保留这一条",
+            "a smaller limit reads the newest complete pairs without losing notes");
+        book.RememberRound("问17","答17");
+        s=setup(1024);store.Save(s);
+        book=new MemoryBook(store,store.Load());
+        Verify(book.Count==6 && book.History().First().Question=="问12","discarded rounds do not return on a later increase");
+        var bulk=new MemoryBook.Data();
+        for(int i=1;i<=1024;i++)bulk.Recent.Add(new MemoryBook.Round{question="P"+i,answer="A"+i});
+        string file=Path.Combine(store.Folder,"memory-"+MemoryBook.Profile(s)+".dat");
+        SettingsStore.WriteProtected(file,bulk);
+        book=new MemoryBook(store,s);
+        book.RememberRound("P1025","A1025");
+        book=new MemoryBook(store,store.Load());
+        var recalled=book.HistoryFor("回顾整个对话");
+        Verify(!book.Failed && book.Count==1024 && recalled.Count==1024 &&
+            recalled[0].Question=="P2" && recalled.Last().Answer=="A1025" &&
+            ((List<object>)Provider.ChatBody(s,recalled,"问",null,"")["messages"]).Count==2050,
+            "1024 short exchanges survive restart and reach the model in order");
+        foreach(var pair in bulk.Recent)pair.answer=new String('长',4180);
+        SettingsStore.WriteProtected(file,bulk);
+        book=new MemoryBook(store,s);
+        book.RememberRound("最新","短答");
+        book=new MemoryBook(store,s);
+        var history=book.HistoryFor("之前呢");
+        Verify(book.Count==1024 && history.Count==16 && history.Last().Question=="最新" &&
+            history.Sum(t=>t.Question.Length+t.Answer.Length)<=65536,"large notebook and bounded complete API history");
+        book.ClearRecent();
+        for(int i=0;i<20;i++)book.RememberRound("简短问题","简短答案",new String('x',120000));
+        var fresh=book.HistoryFor("最近一次");
+        Verify(fresh.Count==20 && fresh.Last().Continuation.Length==120000 &&
+            fresh.Sum(t=>(t.Continuation??"").Length)<=262144,
+            "many short answers cannot replay megabytes of transient thinking");
+        MemoryBook.ForgetProfiles(store);store.Forget();
     }
     private static async Task CheckStreamedQuotes(string url){
         var voice=new Settings{Mode=OutputMode.Local,LocalUrl=url+"/tts"};

@@ -104,6 +104,37 @@ internal static class Playback
     [DllImport("winmm.dll")] static extern int waveOutUnprepareHeader(IntPtr device,IntPtr header,int size);
     [DllImport("winmm.dll")] static extern int waveOutClose(IntPtr device);
 
+    // Data sent to the wallpaper is a short, coarse output envelope only.
+    // No access to microphone, other applications or system volume.
+    internal static volatile int Gain=100;
+    internal static volatile int[] Meter;
+    internal static int[] Peaks(PcmClip clip,int cursor)
+    {
+        int step=Math.Max(1,clip.Rate/100);
+        int[] result=new int[14];
+        for(int j=0;j<result.Length;j++){
+            int begin=cursor+(j-12)*step;
+            int end=Math.Min(clip.Frames,begin+step);
+            int peak=0;
+            for(int f=Math.Max(0,begin);f<end;f++)
+                for(int k=0;k<clip.Align;k+=2)
+                    peak=Math.Max(peak,Math.Abs((int)BitConverter.ToInt16(clip.Data,clip.Offset+f*clip.Align+k)));
+            result[j]=(int)Math.Min(100,Math.Sqrt(peak/24000.0)*100);
+        }
+        return result;
+    }
+    internal static PcmClip WithGain(PcmClip original,int gain)
+    {
+        if(gain==100)return original;
+        var samples=new byte[original.Frames*original.Align];
+        for(int j=0;j<samples.Length;j+=2){
+            int sample=BitConverter.ToInt16(original.Data,original.Offset+j)*gain/100;
+            samples[j]=(byte)sample;samples[j+1]=(byte)(sample>>8);
+        }
+        return new PcmClip(samples,0,samples.Length,original.Rate,original.Align/2);
+    }
+    [DllImport("winmm.dll")] static extern int waveOutPause(IntPtr device);
+    [DllImport("winmm.dll")] static extern int waveOutRestart(IntPtr device);
     private const uint Samples=2, Bytes=4, Milliseconds=1, Done=1, EventCallback=0x50000;
     private static readonly object speaker=new object();
     private static readonly int headerSize=Marshal.SizeOf(typeof(Header)),timeSize=Marshal.SizeOf(typeof(Time));
@@ -123,9 +154,14 @@ internal static class Playback
     }
     internal static void Play(PcmClip clip,CancellationToken token,Action<int> progress)
     {
+        PlayControlled(clip,token,progress,null);
+    }
+    internal static void PlayControlled(PcmClip clip,CancellationToken token,Action<int> progress,Func<bool> paused)
+    {
         lock(speaker)
         using(var signal=new AutoResetEvent(false)){
             token.ThrowIfCancellationRequested();
+            clip=WithGain(clip,Gain);
             var format=new Format{tag=1,channels=(ushort)(clip.Align/2),bits=16,rate=(uint)clip.Rate,
                 align=(ushort)clip.Align,bytesPerSecond=(uint)(clip.Align*clip.Rate)};
             IntPtr device;
@@ -146,14 +182,22 @@ internal static class Playback
                 var waits=new WaitHandle[]{signal,token.WaitHandle};
                 while((Volatile.Read(ref buffer[0].flags)&Done)==0) {
                     token.ThrowIfCancellationRequested();
+                    if(paused!=null && paused()){
+                        Check(waveOutPause(device));timer.Stop();Meter=null;
+                        while(paused()){token.ThrowIfCancellationRequested();token.WaitHandle.WaitOne(24);}
+                        token.ThrowIfCancellationRequested();Check(waveOutRestart(device));timer.Start();
+                    }
                     if(timer.ElapsedMilliseconds>clip.Frames*1000L/clip.Rate+5000)
                         throw new UserError("音频设备未响应，已停止朗读。");
-                    progress(Math.Min(clip.Frames,Played(device,clip,timer)));
+                    int cursor=Math.Max(0,Math.Min(clip.Frames,Played(device,clip,timer)));
+                    Meter=Peaks(clip,cursor);
+                    progress(cursor);
                     WaitHandle.WaitAny(waits,15);
                 }
                 token.ThrowIfCancellationRequested();
                 progress(clip.Frames);
             } finally {
+                Meter=null;
                 if(prepared) {
                     waveOutReset(device);
                     waveOutUnprepareHeader(device,header.AddrOfPinnedObject(),headerSize);

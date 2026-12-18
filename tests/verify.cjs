@@ -3,9 +3,10 @@
 // The synthesis check writes a temporary WAV, never plays it or opens a microphone.
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
 const assert = require('node:assert/strict'), { spawn, execFileSync } = require('node:child_process');
-const base = path.resolve(__dirname,'../src'), temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'ct003-'));
+const base = path.resolve(__dirname,'..'), temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'ct003-'));
 const exe = path.join(temp,'Check.exe');
-const cosy = process.argv[2]==='--cosyvoice-root' ? path.resolve(process.argv[3]) : null;
+const contacts=process.argv[2]==='--contacts';
+const cosy = process.argv[2]==='--cosyvoice-root'||(contacts&&process.argv[3]) ? path.resolve(process.argv[3]) : null;
 const sys = process.env.SystemRoot, speech = path.join(sys,'Microsoft.NET/assembly/GAC_MSIL/System.Speech');
 const hits=new Map();
 const server = http.createServer(async (req,res)=>{
@@ -13,6 +14,32 @@ const server = http.createServer(async (req,res)=>{
     const parts=[];for await(const part of req)parts.push(part);
     const body=Buffer.concat(parts).toString(), auth=req.headers.authorization;
     const json = data=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(data));};
+    if(req.url==='/v1/references/list'){
+      assert.equal(auth,'Bearer local-only');assert.equal(req.method,'GET');
+      assert.match(req.headers.accept,/application\/json/);
+      return json({success:true,reference_ids:['studio','nicole-local']});
+    }
+    if(req.url==='/v1/tts'||req.url==='/generate'||(req.url==='/v1/audio/speech' && auth==='Bearer local-only')){
+      assert.equal(req.method,'POST');assert.equal(req.headers.model,undefined);
+      assert.equal(auth,'Bearer local-only');assert.ok(!/cloud-only|secret|私人/.test(body));
+      if(req.url==='/generate'){
+        assert.match(req.headers['content-type'],/multipart\/form-data/);
+        assert.match(body,/name="voice"\r\n\r\nstudio/);
+        assert.match(body,/name="text"\r\n\r\n本机试听/);
+      }else if(req.url==='/v1/audio/speech'){
+        assert.deepEqual(JSON.parse(body),{model:'s2-pro',input:'本机试听',voice:'studio',response_format:'wav'});
+      }else{
+        const tts=JSON.parse(body);
+        assert.equal(tts.format,'wav');assert.equal(tts.streaming,false);
+        assert.equal(tts.reference_id,tts.text==='联系人'?'nicole-local':'studio');
+        assert.ok(!('references' in tts || 'input' in tts || 'model' in tts));
+        if(tts.text==='取消'){res.writeHead(200,{'content-type':'audio/wav'});res.write('RIFF');return;}
+        if(tts.text==='错误')return json({error:'sensitive'});
+      }
+      res.writeHead(200,{'content-type':'audio/wav'});
+      const wav=fs.readFileSync(path.join(temp,'voice.wav'));res.write(wav.subarray(0,21));
+      return setTimeout(()=>res.end(wav.subarray(21)),10);
+    }
     if(req.url==='/v1/audio/transcriptions'){
       assert.equal(auth,'Bearer input-test');assert.ok(body.includes('RIFF')&&body.includes('speech.wav')&&body.includes('write'));
       if(body.includes('write-fail')){res.writeHead(504);return res.end('sensitive');}
@@ -61,6 +88,11 @@ const server = http.createServer(async (req,res)=>{
     if(input==='空')return json({choices:[]});
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     const chunk = (delta)=>'data: '+JSON.stringify({choices:[{delta}]})+'\r\n\r\n';
+    if(input==='表情回传'){
+      assert.ok(data.messages[0].content.includes('[[eye:gentle]]'));
+      return res.end(['[','[eye:', 'gentle]', ']第一句。[[eye', ':joy]]第二句！'].map(content=>chunk({content})).join('')+'data: [DONE]\n\n');
+    }
+    if(input==='仅表情')return res.end(chunk({content:'[[eye:joy]]'})+'data: [DONE]\n\n');
     if(['aborted','insufficient_system_resource','tool_calls'].includes(input))return res.end(finish(input));
     if(input==='报错事件')return res.end(chunk({content:'半句'})+'event: error\ndata: {"message":"sensitive"}\n\ndata: [DONE]\n\n');
     if(input==='分行')return res.end(': ping\r\rdata: {"choices":\rdata: [{"delta":{"content":"就绪"}}]}\r\rdata: [DONE]\r\r');
@@ -85,20 +117,24 @@ const server = http.createServer(async (req,res)=>{
   } catch(e) {console.error(e);process.exitCode=1;res.writeHead(500);res.end();}
 });
 process.on('exit',()=>{
-  const profiles=fs.readdirSync(temp).filter(name=>/^memory-[A-F0-9]{64}\.dat$/.test(name));
-  for(const name of ['Check.exe','voice.wav','services.dat',...profiles])fs.rmSync(path.join(temp,name),{force:true});
+  const profiles=fs.readdirSync(temp).filter(name=>/^(memory-[A-F0-9]{64}|caller-(anby|nicole|ellen|shunguang|sunbringer|robin|severian|custom-[a-f0-9]{32}))\.dat$/.test(name));
+  for(const name of ['Check.exe','voice.wav','services.dat','out-0.wav','out-1.wav','out-2.wav','test-speaker0.wav','test-speaker1.wav','quiet.wav',...profiles])fs.rmSync(path.join(temp,name),{force:true});
   fs.rmdirSync(temp);
 });
 execFileSync(path.join(sys,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),[
-  '/nologo','/target:exe','/main:Checks','/platform:x64','/codepage:65001','/out:'+exe,
+  '/nologo','/target:exe',contacts?'/main:PhoneChecks':'/main:Checks','/platform:x64','/codepage:65001','/out:'+exe,
   '/r:System.Windows.Forms.dll','/r:System.Drawing.dll',
   '/resource:'+path.join(base,'fairy_cosy.py')+',Fairy.Cosy',
+  '/resource:'+path.join(base,'fairy_reference.py')+',Fairy.Reference',
   '/r:System.Security.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll',
   '/r:'+path.join(speech,fs.readdirSync(speech).find(d=>d.startsWith('v4.0_')),'System.Speech.dll'),
   // Include the application's assembly attributes, especially its .NET target.
-  ...fs.readdirSync(base).filter(name=>name.endsWith('.cs')).map(x=>path.join(base,x)),path.join(__dirname,'Checks.cs')
+  ...fs.readdirSync(base).filter(name=>name.endsWith('.cs')).map(x=>path.join(base,x)),
+  ...(!contacts?[path.join(base,'tests/FishChecks.cs')]:[path.join(base,'tests/DailyChecks.cs')]),path.join(base,contacts?'tests/PhoneChecks.cs':'tests/Checks.cs')
 ],{stdio:'inherit',windowsHide:true});
-server.listen(0,'127.0.0.1',()=>{
+if(contacts){
+  execFileSync(exe,[temp,...(cosy?[cosy]:[])],{windowsHide:true,stdio:'inherit',timeout:cosy?300000:30000});
+}else server.listen(0,'127.0.0.1',()=>{
   const child=spawn(exe,['http://127.0.0.1:'+server.address().port,temp,...(cosy?[cosy]:[])],{windowsHide:true,stdio:'inherit',timeout:cosy?180000:45000});
   child.on('exit',code=>{
     if(code!==0)process.exitCode=1;server.close();server.closeAllConnections();

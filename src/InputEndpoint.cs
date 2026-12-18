@@ -113,7 +113,7 @@ internal sealed class InputEndpoint : IDisposable
                 // Authorize the wallpaper, not a perpetual connection. Sessions
                 // still begin with a fresh signed open and retain replay checks.
                 if(!connected) {connected=true;expires=long.MaxValue;}
-            } else if(!connected && command.op!="wake" && command.op!="sleep")return null;
+            } else if(!connected && command.op!="wake" && command.op!="sleep" && command.op!="device")return null;
         }
         command.pair=secret;
         string result=handle(command);

@@ -10,11 +10,30 @@ internal sealed class UserError : Exception
     internal UserError(string message) : base(message) { }
 }
 
-internal enum OutputMode { Windows, Compatible, Local, Silent, CosyVoice3 }
+internal enum OutputMode { Windows, Compatible, Local, Silent, CosyVoice3, Fish }
 
 internal sealed class Settings
 {
+    public PhoneContact[] Contacts=PhoneContact.Defaults();
+    // Only a temporary profile may hold the active call. It is never serialized.
+    internal PhoneContact Contact;
+    internal SettingsStore Owner;
+    internal CallerVoice.Prepared PreparedVoice;
+    internal Settings ForContact(PhoneContact entry)
+    {
+        var profile=(Settings)MemberwiseClone();
+        profile.Contact=entry;
+        profile.PreparedVoice=null;
+        return profile;
+    }
     internal const int MaxInput=32768;
+    internal const int MinRecent=6,MaxRecent=1024;
+    // Missing from older protected settings. One entry is a complete exchange.
+    public int RecentLimit=MinRecent;
+    internal static void ValidateRecent(int value)
+    {
+        if(value<MinRecent || value>MaxRecent)throw new UserError("对话记忆请填 6～1024 的整数。");
+    }
     public bool AutoPair,StartAtLogin;
     public bool AutoWeb=true;
     public bool UseMemoryTools=true;
@@ -67,6 +86,9 @@ internal sealed class Settings
     public OutputMode Mode = OutputMode.Windows;
     public string VoiceName = "";
     public string SpeechUrl = "", SpeechKey = "", SpeechModel = "", SpeechVoice = "";
+    public bool FishLocal=false;
+    public string FishKey="",FishVoice="",FishLocalKey="",FishLocalVoice="";
+    public string FishServer="http://127.0.0.1:8080/v1/tts";
     public string LocalUrl = "http://127.0.0.1:9880/tts";
     public string CosyVoiceRoot = "";
     // The former combined preference now applies only to an explicit wake.
@@ -120,7 +142,10 @@ internal sealed class Settings
     }
     internal void ValidateSpeech()
     {
-        if (Mode == OutputMode.Compatible) {
+        if (Mode == OutputMode.Fish) {
+            FishService.Endpoint(this,FishLocal);
+            FishService.Voice(this);
+        } else if (Mode == OutputMode.Compatible) {
             if (SpeechUrl == "" || SpeechModel == "" || SpeechVoice == "")
                 throw new UserError("请在「朗读」填写语音服务地址、模型和音色。");
             Endpoint(SpeechUrl, SpeechPath);
@@ -137,6 +162,9 @@ internal sealed class Settings
     }
     internal void Validate()
     {
+        ValidateRecent(RecentLimit);
+        PhoneContact.Validate(Contacts);
+        foreach(var person in Contacts)if(person.Live && person.IsFish)person.Profile(this).ValidateSpeech();
         if (ChatUrl != "" || Model != "" || ChatKey != "") ValidateChat();
         if (UseMicrophone) {
             if (AsrUrl == "" || AsrModel == "") throw new UserError("请在「语音输入」填写转写地址和模型名。");
@@ -158,6 +186,8 @@ internal sealed class SettingsStore
     internal Settings Load()
     {
         var settings=ReadProtected<Settings>(file);
+        settings.Owner=this;
+        settings.Contacts=PhoneContact.Upgrade(settings.Contacts);
         if((settings.DialogueExamples==null && settings.Persona==Settings.LegacyPersona) ||
             settings.Persona==Settings.PreviousPersona)
             settings.Persona=Settings.DefaultPersona;
@@ -166,12 +196,18 @@ internal sealed class SettingsStore
         settings.Validate();
         return settings;
     }
+    // A full notebook can contain 1024 long exchanges. This is a local JSON
+    // ceiling only. Do not relax the limits for settings or network packets.
+    private static JavaScriptSerializer LocalJson(Type type)
+    {
+        return new JavaScriptSerializer{MaxJsonLength=(type==typeof(MemoryBook.Data)?128:4)*1024*1024};
+    }
     internal static T ReadProtected<T>(string file) where T:class,new()
     {
         if (!File.Exists(file)) return new T();
         byte[] data = ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser);
         try {
-            T value=new JavaScriptSerializer{MaxJsonLength=4*1024*1024}.Deserialize<T>(Encoding.UTF8.GetString(data));
+            T value=LocalJson(typeof(T)).Deserialize<T>(Encoding.UTF8.GetString(data));
             if(value==null)throw new InvalidDataException();
             return value;
         } finally { Array.Clear(data, 0, data.Length); }
@@ -180,10 +216,11 @@ internal sealed class SettingsStore
     {
         settings.Validate();
         WriteProtected(file,settings);
+        settings.Owner=this;
     }
     internal static void WriteProtected(string file,object value)
     {
-        byte[] data = Encoding.UTF8.GetBytes(new JavaScriptSerializer{MaxJsonLength=4*1024*1024}.Serialize(value));
+        byte[] data = Encoding.UTF8.GetBytes(LocalJson(value.GetType()).Serialize(value));
         string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try {
             var encrypted = ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);

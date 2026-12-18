@@ -100,6 +100,10 @@ internal sealed class ApiRequest : IDisposable
             default:info=code>=500?"服务暂时异常，请稍后重试。":
                 code>=300 && code<400?"接口发生跳转，请填写最终服务地址。":"请求未成功，请检查服务配置。";break;
         }
+        if(name=="Fish 音色" && (code==404 || code==405))
+            info="服务未提供音色列表，可手动填写音色 ID。";
+        if((name=="Fish 本机" || name=="Fish Audio") && (code==400 || code==422 || code==404))
+            info="请核对服务地址、音色 ID 和当前加载的模型。";
         throw new UserError("HTTP "+code+" "+info);
     }
     internal UserError ConnectionError(Exception ex,bool local)

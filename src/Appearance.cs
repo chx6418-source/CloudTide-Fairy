@@ -42,7 +42,7 @@ internal sealed partial class FairyInput
         g.DrawLines(p,points);
     }
     private enum Mark { None,Chat,Model,Voice,Mic,Screen,Minimize,Close,Collapse,Expand,Refresh,Copy,
-        Next,Save,Send,Stop,Play,Volume,Silent,Trash,Eye,Hide,Down,Lock,Key,Undo,Keyboard,Clock,Check }
+        Next,Save,Send,Stop,Play,Volume,Silent,Trash,Eye,Hide,Down,Lock,Key,Undo,Keyboard,Clock,Check,Phone }
     private static void Glyph(Graphics g,Mark type,Color color,float cx,float cy,float size)
     {
         var state=g.Save();
@@ -52,6 +52,13 @@ internal sealed partial class FairyInput
         using(var p=new Pen(color,1.8f) {StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
         using(var fill=new SolidBrush(color)) {
             switch(type) {
+                case Mark.Phone:
+                    using(var path=new GraphicsPath()){
+                        path.AddBezier(3,4,1,12,12,23,20,21);path.AddLine(20,21,21,16);
+                        path.AddLine(21,16,16,14);path.AddLine(16,14,14,16);
+                        path.AddBezier(14,16,11,15,9,13,8,10);
+                        path.AddLine(8,10,10,8);path.AddLine(10,8,8,3);path.CloseFigure();g.DrawPath(p,path);
+                    }break;
                 case Mark.Chat:
                     using(var path=new GraphicsPath()) {
                         path.AddArc(2,3,9,9,180,90);path.AddArc(13,3,9,9,270,90);
@@ -241,7 +248,7 @@ internal sealed partial class FairyInput
 
     private sealed class TrayStyle : ToolStripProfessionalRenderer
     {
-        private readonly Mark[] symbols={Mark.Model,Mark.Screen,Mark.Stop,Mark.None,Mark.Close};
+        private readonly Mark[] symbols={Mark.Model,Mark.Screen,Mark.Clock,Mark.Stop,Mark.None,Mark.Close};
         protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) {}
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {e.Graphics.Clear(dark);}
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {

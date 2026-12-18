@@ -75,7 +75,7 @@ internal sealed class SpeechQueue : IDisposable
 {
     private sealed class Sentence {
         internal int Id,From;
-        internal string Text;
+        internal string Text,Mood;
     }
     private readonly BlockingCollection<Sentence> sentences = new BlockingCollection<Sentence>();
     private readonly CancellationTokenSource source;
@@ -90,16 +90,23 @@ internal sealed class SpeechQueue : IDisposable
     internal readonly Task Completion;
     internal string Error { get; private set; }
 
-    internal SpeechQueue(Settings profile,CancellationToken token,Action<PcmClip,CancellationToken,Action<int>> play=null)
+    private readonly bool greeting,openingLine;
+    internal volatile bool Paused;
+    internal volatile string Emotion;
+    private readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
+    internal SpeechQueue(Settings profile,CancellationToken token,Action<PcmClip,CancellationToken,Action<int>> play=null,bool opening=false)
     {
-        settings=profile;
-        output=play??Playback.Play;
+        settings=profile;openingLine=opening;
+        VoiceDesk.Sound=-1;
+        greeting=opening && profile.Contact!=null && profile.Mode==OutputMode.CosyVoice3;
+        output=play??((clip,ct,progress)=>Playback.PlayControlled(clip,ct,progress,()=>Paused));
         source=CancellationTokenSource.CreateLinkedTokenSource(token);
         Completion=Task.Run((Func<Task>)Run);
     }
     internal void Feed(string piece)
     {
         if (stopped) return;
+        if(greeting){pending.Append(piece);return;}
         foreach (var ch in piece) {
             // The next delta may be the closing half of 「…？」. Decide
             // before the first *new* character, even across SSE packets.
@@ -124,7 +131,7 @@ internal sealed class SpeechQueue : IDisposable
         offset+=raw.Length;
         if (stopped || sentence.Length == 0 || !sentence.Any(Char.IsLetterOrDigit)) return;
         // Keep offsets across separately streamed chunks, whitespace and duplicate lines.
-        if (++count <= 48) sentences.Add(new Sentence{Id=count,Text=sentence,From=start+raw.IndexOf(sentence,StringComparison.Ordinal)});
+        if (++count <= 48) sentences.Add(new Sentence{Id=count,Text=sentence,Mood=VoiceDesk.Mood(sentence,Emotion),From=start+raw.IndexOf(sentence,StringComparison.Ordinal)});
         else if (count == 49) Error="较长的回复仅朗读前 48 段。";
     }
     internal void Finish()
@@ -134,21 +141,17 @@ internal sealed class SpeechQueue : IDisposable
     }
     private async Task<PcmClip> Synthesize(string sentence,CancellationToken token)
     {
-        byte[] wave;
-        if (settings.Mode==OutputMode.Windows) wave=Audio.Synthesize(settings.VoiceName,sentence,token);
-        else if (settings.Mode==OutputMode.CosyVoice3)
-            wave=await CosyVoice.Speak(settings,sentence,token).ConfigureAwait(false);
-        else wave=await Provider.Speak(settings,sentence,token).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        return Audio.CheckWave(wave);
+        return await VoiceDesk.Synthesize(settings,sentence,openingLine,token).ConfigureAwait(false);
     }
     private void Play(Sentence sentence,PcmClip clip,CancellationToken token)
     {
         try {
             token.ThrowIfCancellationRequested();
+            while(Paused){token.ThrowIfCancellationRequested();token.WaitHandle.WaitOne(25);}
+            clip=VoiceDesk.Shape(clip,sentence.Mood,sentence.Id,token);
             var cue=new SpeechCue(sentence.Id,sentence.From,sentence.Text,clip);
             output(clip,token,frames=>{
-                if(!token.IsCancellationRequested && cue.Advance(frames) && Current!=cue) Current=cue;
+                if(!token.IsCancellationRequested && cue.Advance(frames) && Current!=cue){Current=cue;if(sentence.Id==1)VoiceDesk.Sound=(int)clock.ElapsedMilliseconds;}
             });
             cue.Finished=true;
         } catch(Exception ex) {
@@ -166,16 +169,19 @@ internal sealed class SpeechQueue : IDisposable
         var token=source.Token;
         Task playing=Task.FromResult(0);
         try {
-            if(settings.Mode==OutputMode.CosyVoice3)
+            if(settings.Mode==OutputMode.CosyVoice3 && !greeting)
                 await CosyVoice.WarmUp(settings,token).ConfigureAwait(false);
+            if(greeting)
+                await CallerVoice.Prepare(settings,token).ConfigureAwait(false);
             foreach (var sentence in sentences.GetConsumingEnumerable(token)) {
                 token.ThrowIfCancellationRequested();
                 // Overlap at most one synthesis with local playback. HTTP
                 // providers retain sequential requests, including on cancel.
+                while(Paused){token.ThrowIfCancellationRequested();token.WaitHandle.WaitOne(25);}
                 var clip=await Synthesize(sentence.Text,token).ConfigureAwait(false);
                 await playing.ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                if(settings.Mode==OutputMode.CosyVoice3 || settings.Mode==OutputMode.Windows)
+                if(settings.Mode==OutputMode.CosyVoice3 || settings.Mode==OutputMode.Windows || settings.Mode==OutputMode.Fish)
                     playing=Task.Run(()=>Play(sentence,clip,token));
                 else Play(sentence,clip,token);
             }

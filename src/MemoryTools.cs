@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 // Per-turn access to the current profile. There is no network listener for notes.
-internal sealed class MemoryTools
+internal sealed partial class MemoryTools
 {
     internal const string Read="read_memory",Write="write_memory";
     internal const string Instruction=
@@ -69,12 +69,13 @@ internal sealed class MemoryTools
     }
     internal void Accept(string id,string name,string arguments)
     {
-        if(Call!=null || (name!=Read && name!=Write))throw new UserError("无法识别工具调用，未访问记忆。");
+        if(Call!=null || (name!=Read && name!=Write && name!=Desk))throw new UserError("无法识别工具调用，未访问记忆。");
         if(name==Read && String.IsNullOrWhiteSpace(arguments))arguments="{}";
         Dictionary<string,object> data=null;
         try{data=new JavaScriptSerializer{RecursionLimit=4}.DeserializeObject(arguments) as Dictionary<string,object>;}
         catch(ArgumentException){}catch(InvalidOperationException){}
         if(data==null || (name==Read && data.Count!=0))throw new UserError("记忆工具参数不完整，未执行操作。");
+        if(name==Desk)ValidateAction(data);
         if(name==Write){
             object value;
             if(!SaveRequested)throw new UserError("这次没有明确的保存要求，未写入长期记忆。");
@@ -95,6 +96,7 @@ internal sealed class MemoryTools
             token.ThrowIfCancellationRequested();
             if(current!=null && !current())throw new UserError("设置或对话已变更，未执行记忆操作。");
             var json=new JavaScriptSerializer();
+            if(Name==Desk && CanSuggest){SuggestAction(proposed);return "我把操作放到了桌面上，确认后再执行。";}
             if(Name==Read){
                 var rows=book.ReadNotes();
                 return json.Serialize(new{ok=true,count=rows.Length,notes=rows});

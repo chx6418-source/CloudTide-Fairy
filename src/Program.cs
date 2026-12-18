@@ -9,7 +9,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Fairy 壁纸服务扩展")]
 [assembly: AssemblyProduct("CloudTide CT-003")]
-[assembly: AssemblyVersion("0.4.16.0")]
+[assembly: AssemblyVersion("0.6.0.0")]
+[assembly: AssemblyInformationalVersion("0.6.0")]
 // Plain csc builds have no SDK-generated framework attribute. Without it the
 // legacy runtime rejects SystemDefault before the HTTPS handshake begins.
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]

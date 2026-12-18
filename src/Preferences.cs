@@ -18,7 +18,7 @@ internal sealed partial class FairyInput
         speechVoice = new TextBox(), localUrl = new TextBox(), options = new TextBox(),
         asrUrl = new TextBox(), asrModel = new TextBox(), asrKey = new TextBox();
     private readonly Tool preview=new Tool();
-    private readonly Tool[] choices=new Tool[5];
+    private readonly Tool[] choices=new Tool[6];
     private readonly Tool[] modelTabs=new Tool[3];
     private readonly TextBox dialogueExamples=new TextBox();
     private bool loading, dirty;
@@ -154,10 +154,10 @@ internal sealed partial class FairyInput
         strip.SetBounds(0,31,528,48);voice.Controls.Add(strip);
         // Keep the selection in one place across form loading and keyboard navigation.
         mode.Visible=false;voice.Controls.Add(mode);
-        string[] titles={"Windows","兼容 API","本地 HTTP","关闭","CosyVoice3"};
+        string[] titles={"Windows","兼容 API","本地 HTTP","关闭","CosyVoice3","Fish Audio"};
         // Keep persisted mode numbers stable while placing "off" last.
-        int[] order={0,4,1,2,3};
-        int[] cuts={5,115,238,336,449,523};
+        int[] order={0,4,5,1,2,3};
+        int[] cuts={5,96,202,297,376,471,523};
         mode.Items.AddRange(titles);
         for(int i=0;i<order.Length;i++) {
             int pos=i,n=order[i];
@@ -169,9 +169,10 @@ internal sealed partial class FairyInput
                 mode.SelectedIndex=next;choices[next].Focus();e.SuppressKeyPress=true;
             };
         }
-        foreach(var section in new[]{windows,api,custom,off,cosy}){
+        foreach(var section in new[]{windows,api,custom,off,cosy,fish}){
             section.SetBounds(0,102,528,274);voice.Controls.Add(section);
         }
+        BuildFishPage();
         LabelAt(windows,"本机语音",0,0,232,22,10,ink,true);
         installed.AccessibleName="Windows 语音";installed.SetBounds(0,30,390,42);
         windows.Controls.Add(installed);
@@ -226,6 +227,7 @@ internal sealed partial class FairyInput
             }
             windows.Visible=selection==0;api.Visible=selection==1;custom.Visible=selection==2;off.Visible=selection==3;
             cosy.Visible=selection==(int)OutputMode.CosyVoice3;
+            fish.Visible=selection==(int)OutputMode.Fish;
             preview.Enabled=selection!=3 && (selection!=0 || installed.Items.Count>0);
             preview.Visible=selection!=3;preview.BringToFront();
         };
@@ -266,6 +268,9 @@ internal sealed partial class FairyInput
         installed.SelectedIndex=found>=0 ? found : installed.Items.Count>0 ? 0 : -1;
         speechUrl.Text=settings.SpeechUrl; speechKey.Text=settings.SpeechKey;
         speechModel.Text=settings.SpeechModel; speechVoice.Text=settings.SpeechVoice;
+        fishSource.SelectedIndex=settings.FishLocal?1:0;
+        fishServer.Text=settings.FishServer;fishLocalKey.Text=settings.FishLocalKey;
+        fishVoice.Text=settings.FishVoice;fishKey.Text=settings.FishKey;fishLocalVoice.Text=settings.FishLocalVoice;
         localUrl.Text=settings.LocalUrl; options.Text=settings.LocalOptions;
         cosyRoot.Text=settings.CosyVoiceRoot;
         startupCosy.Checked=settings.PrewarmCosyOnStartup;
@@ -276,17 +281,22 @@ internal sealed partial class FairyInput
         pairingSwitch.Checked=settings.AutoPair;
         autoWebSwitch.Checked=settings.AutoWeb;
         memoryToolSwitch.Checked=settings.UseMemoryTools;
-        RefreshNotes();
+        recentLimit.Text=settings.RecentLimit.ToString();
+        FillContacts();RefreshNotes();
         loading=false;dirty=false;
     }
     private Settings ReadSettings()
     {
         return new Settings {
+            RecentLimit=ReadLimit(),
+            Owner=store,Contacts=ReadContacts(),
             ChatUrl=chatUrl.Text.Trim(), ChatKey=chatKey.Text.Trim(), Model=modelName.Text.Trim(),
             ReasoningEffort=effort.SelectedIndex<0?"":levels[effort.SelectedIndex],
             Persona=persona.Text.Trim(), DialogueExamples=dialogueExamples.Text.Trim(), Captions=true, Mode=(OutputMode)mode.SelectedIndex,
             VoiceName=installed.SelectedItem as string ?? "", SpeechUrl=speechUrl.Text.Trim(),
             SpeechKey=speechKey.Text.Trim(), SpeechModel=speechModel.Text.Trim(), SpeechVoice=speechVoice.Text.Trim(),
+            FishKey=fishKey.Text.Trim(),FishLocal=fishSource.SelectedIndex==1,FishServer=fishServer.Text.Trim(),
+            FishVoice=fishVoice.Text.Trim(),FishLocalKey=fishLocalKey.Text.Trim(),FishLocalVoice=fishLocalVoice.Text.Trim(),
             LocalUrl=localUrl.Text.Trim(), LocalOptions=options.Text.Trim(), UseMicrophone=microphone.Checked,
             CosyVoiceRoot=cosyRoot.Text.Trim(),
             PrewarmCosyOnStartup=startupCosy.Checked,PrewarmCosy=prewarmCosy.Checked,KeepCosyReady=keepCosy.Checked,
@@ -301,9 +311,14 @@ internal sealed partial class FairyInput
         try {
             var next=ReadSettings();
             next.Validate();
+            foreach(var person in next.Contacts) {
+                if(!person.Live || person.Voice=="text")continue;
+                person.Profile(next).ValidateSpeech();
+            }
             bool relink=settings.AutoPair!=next.AutoPair;
             bool profileChange=MemoryBook.Profile(settings)!=MemoryBook.Profile(next);
-            if(notesBox.Text!=book.Notes && profileChange)throw new UserError("请分别保存当前记忆和新的模型设置。");
+            bool limitChange=next.RecentLimit!=settings.RecentLimit;
+            if(notesBox.Text!=loadedNotes && notesBox.Text!=book.Notes && profileChange)throw new UserError("请分别保存当前记忆和新的模型设置。");
             if(next.AutoPair && store.Installed) {
                 next.WallpaperExe=DesktopStartup.FindEngine(next.WallpaperExe);
                 if(next.WallpaperExe=="")throw new UserError("请先打开 Wallpaper Engine，再启用自动配对。");
@@ -312,23 +327,36 @@ internal sealed partial class FairyInput
             bool changeLogin=store.Installed && originalLogin!=next.StartAtLogin;
             if(changeLogin)DesktopStartup.SetLogin(next.StartAtLogin);
             try{
-                if(notesBox.Text!=book.Notes)book.SaveNotes(notesBox.Text);
+                if(notesBox.Text!=loadedNotes && notesBox.Text!=book.Notes)book.SaveNotes(notesBox.Text);
                 store.Save(next);
             }catch{if(changeLogin)DesktopStartup.SetLogin(originalLogin);throw;}
-            if(settings.ChatUrl!=next.ChatUrl || settings.ChatKey!=next.ChatKey ||
+            if(limitChange || callProfile!=null || serializer.Serialize(settings.Contacts)!=serializer.Serialize(next.Contacts) ||
+            settings.ChatUrl!=next.ChatUrl || settings.ChatKey!=next.ChatKey ||
             settings.Model!=next.Model || settings.Persona!=next.Persona || settings.Examples!=next.Examples)NewContext();
             else CancelAll();
             if(next.Mode!=OutputMode.CosyVoice3 || next.CosyVoiceRoot!=settings.CosyVoiceRoot ||
                (!next.PrewarmCosyOnStartup && settings.PrewarmCosyOnStartup) ||
                (!next.PrewarmCosy && settings.PrewarmCosy) || (!next.KeepCosyReady && settings.KeepCosyReady))
                 CosyVoice.Stop();
+            StopPreparingVoices();
+            foreach(var former in settings.Contacts){
+                var current=Array.Find(next.Contacts,c=>c.Id==former.Id);
+                if(current==null || !current.LocalVoice ||
+                    (former.LocalVoice && CallerVoice.Key(former)!=CallerVoice.Key(current) && CallerVoice.Read(store,current)==null)){
+                    try{CallerVoice.Remove(store,former);}catch(System.IO.IOException){}catch(UnauthorizedAccessException){}
+                }
+            }
             settings=next;
-            if(profileChange){book=new MemoryBook(store,settings);ShowUsage(null);}
+            SavePreviewVoices(next);
+            if(profileChange || limitChange)book=new MemoryBook(store,settings);
+            if(profileChange)ShowUsage(null);
+            recentLimit.Text=settings.RecentLimit.ToString();
             RefreshNotes();
             if(relink)PlanLink(false);
             modelName.Text=next.Model;
             dirty=false;
             SetStatus("设置已保存");
+            PrepareLocalVoices(next);
         } catch (UserError error) { SetStatus(error.Message,true); }
         catch(Exception) { SetStatus("保存失败，请检查当前用户的目录权限",true); }
     }
@@ -339,7 +367,8 @@ internal sealed partial class FairyInput
             MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.OK) return;
         try {
             if(store.Installed && DesktopStartup.Enabled)DesktopStartup.SetLogin(false);
-            MemoryBook.ForgetProfiles(store);store.Forget();Pair();
+            StopPreparingVoices();CancelAll();CallerVoice.ClearAll(store);
+            ClearDaily();MemoryBook.ForgetProfiles(store);store.Forget();Pair();
         }
         catch(Exception) { SetStatus("无法清除本机设置",true);return; }
         ResetWeb();CosyVoice.Stop();settings=new Settings();book=new MemoryBook(store,settings);ShowUsage(null);

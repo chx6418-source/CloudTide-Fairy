@@ -2,8 +2,8 @@
 // Exercise the release line breaker over a range of measured widths, even
 // when a quoted sentence fits exactly and its closing punctuation arrives last.
 const assert=require('node:assert/strict');
-const fs=require('node:fs');
-const code=fs.readFileSync(require('./wallpaper.cjs')('workshop-input.js'),'utf8');
+const fs=require('node:fs'),path=require('node:path');
+const code=fs.readFileSync(path.resolve(__dirname,'../../visual/workshop-input.js'),'utf8');
 const start=code.indexOf('  const segments=');
 const end=code.indexOf('  function hideCaption()',start);
 assert.ok(start>=0 && end>start);

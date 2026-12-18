@@ -1,7 +1,7 @@
 const {chromium}=require('playwright'),path=require('node:path'),assert=require('node:assert/strict'),http=require('node:http'),fs=require('node:fs');
 const {pathToFileURL}=require('node:url'),{setTimeout:wait}=require('node:timers/promises');
 const at=(...a)=>path.join(__dirname,...a);
-const url=pathToFileURL(require('./wallpaper.cjs')('index.html')).href;
+const url=pathToFileURL(at('../../visual/index.html')).href;
 const binary=at('../CloudTide.FairyInput.exe');
 const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'ct003-ui-'));
 const runner=path.join(tmp,'Integration.exe');
@@ -13,6 +13,20 @@ const shot=process.env.CT003_UI_PREVIEW;
 const prewarm=process.argv[2]==='--prewarm-root';
 const cosy=prewarm||process.argv[2]==='--cosyvoice-root' ? path.resolve(process.argv[3]) : null;
 const autoSearch=process.argv[2]==='--autosearch';
+const expressions=process.argv[2]==='--expressions';
+const daily=process.argv[2]==='--daily';
+const calls=daily||process.argv[2]==='--calls',spoken=[];
+const fish=process.argv[2]==='--fish';
+let transcriptionCount=0;
+if(calls||fish){
+  // A silent PCM fixture exercises the output device without playing a voice.
+  const pcm=Buffer.alloc(44+24000);
+  pcm.write('RIFF');pcm.writeUInt32LE(pcm.length-8,4);pcm.write('WAVEfmt ',8);pcm.writeUInt32LE(16,16);
+  pcm.writeUInt16LE(1,20);pcm.writeUInt16LE(1,22);pcm.writeUInt32LE(8000,24);pcm.writeUInt32LE(16000,28);
+  pcm.writeUInt16LE(2,32);pcm.writeUInt16LE(16,34);pcm.write('data',36);pcm.writeUInt32LE(pcm.length-44,40);
+  fs.writeFileSync(path.join(tmp,'example.wav'),pcm);
+  fs.writeFileSync(path.join(tmp,'second.wav'),pcm);
+}
 const toolMemory=process.argv[2]==='--memorytools';
 const memory=process.argv[2]==='--memory'||toolMemory;
 const spokenLines=['你好，主人。','语音和字幕正在同步播放。','测试完成。'];
@@ -33,15 +47,59 @@ async function main(){
     '/out:'+runner,at('Integration.cs')],{windowsHide:true,stdio:'inherit'});
   server=http.createServer(async(req,res)=>{
     const parts=[];for await(const part of req)parts.push(part);
+    if(fish && req.url==='/v1/tts'){
+      const t=JSON.parse(Buffer.concat(parts));
+      assert.equal(req.headers.authorization,'Bearer private-fixture');
+      assert.ok(!JSON.stringify(t).includes('cloud'));
+      spoken.push([t.reference_id,t.text]);
+      res.writeHead(200,{'Content-Type':'audio/wav'});
+      return res.end(fs.readFileSync(path.join(tmp,'example.wav')));
+    }
     if(req.url==='/tts-error'){
       ttsFailures++;
       res.writeHead(503);return res.end('sensitive');
     }
+    if(calls&&req.url==='/v1/audio/transcriptions'){
+      assert.match(req.headers['content-type'],/^multipart\/form-data/);
+      const buffer=Buffer.concat(parts);
+      assert.ok(buffer.includes('fixture-transcriber') && buffer.includes('RIFF'));
+      transcriptionCount++;
+      res.writeHead(200,{'Content-Type':'application/json'});
+      return res.end(JSON.stringify({text:'转写待确认'}));
+    }
+    if(calls&&req.url==='/v1/audio/speech'){
+      const body=JSON.parse(Buffer.concat(parts));
+      assert.equal(body.voice,'voice-xiaoman');assert.equal(body.model,'fixture');
+      assert.equal(req.headers.authorization,'Bearer local-test');
+      spoken.push(body.input);
+      if(daily){res.writeHead(200,{'Content-Type':'audio/wav'});return res.end(fs.readFileSync(path.join(tmp,'example.wav')));}
+      // No system speaker output. Check that failed TTS preserves the caption.
+      res.writeHead(400);return res.end('test voice unavailable');
+    }
     if(req.url!=='/v1/chat/completions')throw Error('unexpected route');
     const {messages:m,tools}=JSON.parse(Buffer.concat(parts));
     requests.push(m);
+    if(fish){
+      res.writeHead(200,{'Content-Type':'application/json'});
+      return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:requests.length===1?'我正好有空。':'欢迎回来。'},finish_reason:'stop'}]}));
+    }
     if(m.at(-1).content==='fail'){console.log('received retry');res.writeHead(401);return res.end('private text');}
     const chunk=text=>'data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n';
+    if(calls){
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      if(m.at(-1).content==='等一下'){res.write(chunk('收到。'));finish=()=>res.end(chunk('旧会话')+'data: [DONE]\n\n');return;}
+      return res.end(chunk('已经听见啦。')+'data: [DONE]\n\n');
+    }
+    if(expressions){
+      assert.ok(m[0].content.includes('[[eye:gentle]]'));
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      if(requests.length===1){
+        res.write(chunk('[[ey')+chunk('e:gentle]]先歇一会儿。'));
+        finish=()=>res.end(chunk('[[eye:')+chunk('joy]]恭喜你过关啦！')+'data: [DONE]\n\n');
+        return;
+      }
+      return res.end(chunk('[[eye:curious]]再说一次？')+'data: [DONE]\n\n');
+    }
     if(toolMemory){
       const write=requests.length<=2,id=write?'ct-save':'ct-read',name=write?'write_memory':'read_memory';
       if(m.at(-1).role==='user'){
@@ -124,7 +182,7 @@ async function main(){
   assert.equal(await p.locator('#fairy-search').count(),1,'web search button');
   await p.waitForFunction(()=>document.documentElement.dataset.workshopReady==='true');
   const startApp=async(login=false)=>{
-    app=require('node:child_process').spawn(runner,[binary,'http://127.0.0.1:'+server.address().port,tmp,...(cosy?[cosy]:autoSearch?['--autosearch']:[]),...(login?['--login']:[])],{cwd:tmp,windowsHide:true,stdio:['pipe','pipe','inherit'],timeout:cosy?195000:60000});
+    app=require('node:child_process').spawn(runner,[binary,'http://127.0.0.1:'+server.address().port,tmp,...(cosy?[cosy]:autoSearch?['--autosearch']:calls?['--calls']:fish?['--fish']:[]),...(login?['--login']:[])],{cwd:tmp,windowsHide:true,stdio:['pipe','pipe','inherit'],timeout:cosy?195000:60000});
     app.stdin.on('error',()=>{});
     feed=require('node:readline').createInterface({input:app.stdout})[Symbol.asyncIterator]();
     const banner=(await feed.next()).value;
@@ -132,11 +190,25 @@ async function main(){
   };
   await startApp();
   const code=await drive('setup');
+  if(calls && process.env.CT003_TEST_VOICE_ROOT && process.env.CT003_TEST_WAV){
+    fs.copyFileSync(process.env.CT003_TEST_WAV,path.join(tmp,'voice-example.wav'));
+    await drive('prepareLocal');
+    for(let n=0;n<80&&!fs.existsSync(path.join(tmp,'caller-nicole.dat'));n++)await wait(250);
+    await wait(400);await drive('voiceReady');
+  }
   const pairingFile=path.join(tmp,'pairing.dat');
   assert.equal(fs.existsSync(pairingFile),false,'an unused invitation must not become permanent');
   const pair=key=>p.evaluate(value=>window.wallpaperPropertyListener.applyUserProperties({ct003input:{value}}),key);
   const ui=id=>p.locator('#fairy-'+id);
   const input=ui('input'),caption=ui('caption'),draft=ui('draft'),send=ui('send');
+  const resetContext=async()=>{
+    await ui('tools').click();
+    await ui('clear').click();
+    assert.ok(await p.locator('#fairy-clear.confirm').isVisible());
+    await ui('clear').click();
+    await ui('actions').waitFor({state:'hidden'});
+    await p.waitForSelector('#fairy-clear:disabled',{state:'attached'});
+  };
   const wake=async()=>{
     if(await p.locator('html').getAttribute('data-screen')!=='fairy'){
       await p.locator('.workshop-glass:visible').dblclick();
@@ -191,6 +263,188 @@ async function main(){
   assert.ok(fs.existsSync(pairingFile),'a signed first open persists the pairing');
   const initialLink=fs.readFileSync(pairingFile);
   assert.ok(!initialLink.includes(code),'no unencrypted pairing code');
+  if(fish){
+    await ask('呼叫知更鸟');await expectText('片场休息中');await geometry();
+    await input.waitFor({state:'visible'});await ask('休息一下吧');await expectText('我正好有空');
+    await input.waitFor({state:'visible'});await ui('hangup').click();
+    await ui('line').waitFor({state:'hidden'});await wait(520);
+    await ask('回来了');await expectText('欢迎回来');
+    assert.deepEqual(spoken,[['robin-local','片场休息中。'],['robin-local','我正好有空。'],['fairy-local','欢迎回来。']]);
+    assert.equal(requests.length,2);
+    assert.ok(!JSON.stringify(requests).match(/cloud-fixture|private-fixture|robin-local|fairy-local/));
+    assert.deepEqual(errs,[]);
+    console.log('PASS Fish calls, local greeting + reply, hang-up restores Fairy, synced subtitles and voice privacy');
+    return;
+  }
+  if(calls){
+    const localDesk=(action,data={})=>p.evaluate(([a,d])=>window.workshopInput.device(a,d),[action,data]);
+    if(daily){
+      const toolbar=p.locator('.ct-break');
+      await drive('library');
+      let health;
+      for(let i=0;i<50;i++){health=await localDesk('health');if(health.online)break;await wait(100);}
+      assert.equal(health.version,'0.6.0');assert.equal(health.devices,6);assert.ok(health.online&&health.paired&&health.service);
+      console.log('PASS paired renderer reports 0.6.0 with all six devices');
+
+      const list=(await localDesk('directory')).contacts;
+      const person=list.find(x=>x.name==='小满');
+      assert.ok(person.paid);
+      await assert.rejects(localDesk('lifeCreate',{recipient:person.id}),/确认/);
+      assert.equal(requests.length,0);
+      await localDesk('lifeCreate',{recipient:person.id,once:true});
+      let packet;
+      for(let i=0;i<80;i++){packet=await localDesk('lifePoll');if(!packet.playing)break;await wait(100);}
+      assert.equal(packet.status,'新留言已保存');
+      const letter=(await localDesk('lifeList')).items[0];
+      assert.equal(letter.source,'personal');assert.ok(!letter.read&&letter.text==='已经听见啦。');
+      await localDesk('lifePlay',{text:letter.id});await wait(320);
+      assert.equal((await localDesk('lifePoll')).playing,letter.id);
+      await localDesk('lifeStop');await localDesk('lifeDelete',{text:letter.id,once:true});
+      assert.equal(spoken.length,1);assert.equal(requests.length,1);
+      console.log('PASS explicit generated letter, encrypted local replay without another model or TTS call');
+      await ask('呼叫小满');await toolbar.waitFor();
+      await drive('interruptFixture');
+      await toolbar.getByText('转写待确认').waitFor();
+      await snap(p,'interrupt');
+      assert.equal(requests.length,1);await toolbar.getByText('继续听').click();
+      await toolbar.getByText('按住插话').waitFor();
+      await drive('interruptFixture');await toolbar.getByText('确认发送').waitFor();
+      await toolbar.getByText('确认发送').click();
+      await p.waitForFunction(()=>document.querySelector('#fairy-caption').textContent.includes('已经听见'),null,{timeout:6500});
+      assert.equal(requests.length,2);assert.equal(requests.at(-1).at(-1).content,'转写待确认');
+      assert.equal(transcriptionCount,2);
+      await ui('hangup').click();await ui('line').waitFor({state:'hidden'});await wait(500);
+      assert.deepEqual(errs,[]);assert.deepEqual(initialLink,fs.readFileSync(pairingFile));
+      console.log('PASS real signed interruption on contact, fixture ASR, resume, confirm exactly once, hangup, same pairing');
+      return;
+    }
+    await draft.fill('/待办 临时工作台样例');await send.click();
+    await p.waitForFunction(()=>document.getElementById('fairy-draft').value==='');
+    const inbox=await localDesk('lifeNew',{recipient:'nicole'});
+    assert.equal(inbox.items[0].source,'original');assert.ok(!JSON.stringify(inbox).includes('.wav'));
+    const mid=inbox.items[0].id;
+    await localDesk('lifeStar',{text:mid});
+    await assert.rejects(localDesk('lifeDelete',{text:mid}),/确认/);
+    const stored=await localDesk('agenda');
+    assert.equal(stored.notes[0].title,'临时工作台样例');
+    assert.equal((await localDesk('gain',{gain:70})).volume,70);
+    assert.ok(!fs.readFileSync(path.join(tmp,'desk.dat')).includes('临时工作台样例'));
+    assert.equal(requests.length,0);
+    await p.mouse.click(5,5);await input.waitFor({state:'hidden'});await wait(500);
+    await restart('restored');
+    const again=await localDesk('agenda');
+    assert.deepEqual(again.notes,stored.notes);assert.equal(again.volume,70);
+    assert.equal((await localDesk('finish',{text:again.notes[0].id})).notes.length,0);
+    assert.equal((await localDesk('directory')).contacts.length,10);
+    assert.equal((await localDesk('gain',{gain:100})).volume,100);
+    assert.deepEqual(initialLink,fs.readFileSync(pairingFile));
+    const letters=(await localDesk('lifeList')).items;
+    assert.ok(letters[0].star&&!letters[0].read&&letters[0].id===mid);
+    await localDesk('lifePlay',{text:mid});await wait(510);
+    assert.equal((await localDesk('lifePoll')).playing,mid);
+    await localDesk('lifeStop');
+    assert.equal((await localDesk('lifeDelete',{text:mid,once:true})).items.length,0);
+    assert.equal(requests.length,0);
+    console.log('PASS original mailbox saved across real restart, explicit delete, offline playback, no path disclosed');
+    await drive('library');
+    console.log('PASS protected agenda and gain across restart, directory before first keyboard, permanent pairing, no model');
+    await keyboard();
+    const line=ui('line'),name=ui('caller');
+    const ended=async()=>{await line.waitFor({state:'hidden'});await wait(420);};
+    const end=async()=>{await ui('hangup').click();await ended();};
+    const contact=async label=>{
+      await line.waitFor({state:'visible'});assert.equal(await name.textContent(),label);
+      await p.waitForFunction(()=>/^\d+:\d\d$/.test(document.querySelector('#fairy-elapsed').textContent));
+    };
+    await ui('tools').click();await ui('phone').click();
+    assert.equal(await ui('contacts').locator('.ct-dial').count(),10);
+    for(const label of ['艾尔妲 · 挽昼','林德薇恩 · 挽昼','德蕾琪娜 · 挽昼','知更鸟','赛维里安']){
+      assert.match(await ui('contacts').getByTitle('呼叫'+label).innerText(),/待导入/);
+    }
+    assert.ok(await ui('contacts').evaluate(el=>{
+      const grid=el.getBoundingClientRect();
+      return [...el.querySelectorAll('button')].every(node=>{
+        const b=node.getBoundingClientRect();
+        return b.top>=grid.top-1 && b.bottom<=grid.bottom+1 && b.height>=25;
+      });
+    }),'nine speakers and a custom contact are reachable without scrolling');
+    assert.match(await ui('contacts').getByTitle('呼叫妮可').innerText(),/原声/);
+    assert.match(await ui('contacts').getByTitle('呼叫艾莲').innerText(),/待导入/);
+    await snap(p,'phone-contacts');
+    await ui('contacts').getByTitle('呼叫艾莲').click();
+    await p.waitForFunction(()=>document.querySelector('#input-notice').textContent.includes('添加游戏录音'));
+    assert.equal(await draft.inputValue(),'','a menu command cannot become a draft');
+    await ui('tools').click();await ui('phone').click();
+    const original=()=>p.waitForFunction(()=>!document.querySelector('#fairy-line').hidden &&
+      document.querySelector('#fairy-elapsed').textContent.startsWith('原声'));
+    await ui('contacts').getByTitle('呼叫妮可').click();
+    await original();await snap(p,'phone-playing');await ended();
+    await drive('secondOriginal');
+    await ask('呼叫妮可');await original();await ended();
+    await drive('firstOriginal');
+    assert.equal(spoken.length+requests.length,0);
+    await ask('呼叫艾莲');await input.waitFor({state:'visible'});
+    assert.match(await p.locator('#input-notice').textContent(),/添加游戏录音/);
+    assert.equal(await draft.inputValue(),'呼叫艾莲','a typed command is preserved on error');
+    assert.equal(spoken.length+requests.length,0);
+    await ask('Fairy，帮我打电话给李瞬光。');await contact('叶瞬光');
+  await expectText('师姐聊点什么');await geometry();
+    await snap(p,'phone-connected');
+    await input.waitFor({state:'visible'});
+    assert.ok((await draft.getAttribute('placeholder')).includes('叶瞬光'));
+    await drive('voiceTranscript');
+    await p.waitForFunction(()=>document.querySelector('#fairy-draft').value==='转写待确认');
+    await wait(400);assert.equal(transcriptionCount,1);assert.equal(requests.length,0);
+    await snap(p,'phone-draft');
+    await ask('记住我的伞是青色的');await expectText('已写入');
+    await ask('今天外面下雨');await expectText('已经听见');
+    assert.ok(requests[0][0].content.includes('叶瞬光')&&requests[0][0].content.includes('青色'));
+  assert.match(requests[0][0].content,/二师姐[\s\S]+身份未明确[\s\S]+对话示例[\s\S]+能不能再叫一遍/);
+  assert.equal(requests[0].length,2,'examples must not be stored as fake messages');
+    await ask('挂断电话');await ended();
+    await ask('帮我给安比打个电话');await contact('安比');await expectText('暂停了');
+    await ask('推荐一部电影');await expectText('已经听见');
+    assert.ok(requests[1][0].content.includes('安比')&&!JSON.stringify(requests[1]).match(/青色|下雨|叶瞬光/));
+  assert.match(requests[1][0].content,/对话示例[\s\S]+请确认一下/);
+    await ask('等一下');await expectText('收到');await end();finish();
+  await ask('给叶瞬光打电话');await contact('叶瞬光');await expectText('师姐刚收了剑');
+    await ask('读取长期记忆');await expectText('青色');await end();
+    await keyboard();await ui('tools').click();await ui('phone').click();await ui('contacts').getByTitle('呼叫小满').click();
+    await p.locator('.ct-panel').getByText('确认拨打').click();
+    await contact('小满');await expectText('花店打烊');await wait(370);
+    assert.deepEqual(spoken,['花店打烊啦。']);
+    await ask('送一束花');await expectText('已经听见');await wait(370);
+    assert.ok(requests[3][0].content.includes('经营一家小小的花店'));
+  assert.match(requests[3][0].content,/有一束小雏菊/);
+    assert.ok(!JSON.stringify(requests[3]).match(/voice-xiaoman|青色|下雨|叶瞬光|安比|旧会话/));
+    assert.deepEqual(spoken,['花店打烊啦。','已经听见啦。']);await end();
+    await ask('回到工作间');await expectText('已经听见');
+  assert.ok(requests[4][0].content.includes('Fairy')&&!JSON.stringify(requests[4]).match(/花店|青色|安比|旧会话|小雏菊|师姐聊点什么/));
+    await caption.click();await wait(520);
+    await drive('offlineCalls');await keyboard();
+    await ui('tools').click();await ui('phone').click();await ui('contacts').getByTitle('呼叫小满').click();
+    await original();await end();
+    assert.equal(spoken.length,2);assert.equal(requests.length,5);assert.deepEqual(errs,[]);
+    console.log('PASS original default, missing recordings, opt-out, no model configured, local playback and end, voice transcript waits for confirmation');
+    console.log('PASS real wallpaper and isolated extension, dial aliases, protected contact data, role separation, hangup, cancelled stream, custom voice ID, failed speech recovery, return to Fairy');
+    return;
+  }
+  if(expressions){
+    const eye=name=>p.waitForFunction(name=>document.querySelector('.workshop-'+document.documentElement.dataset.view+
+      ' [data-instrument=fairy]')?.dataset.expression===name,name);
+    await eye('listen');
+    await ask('哈哈，我今天也太幸运了。');
+    await expectText('先歇一会儿。');await eye('gentle');
+    finish();await expectText('恭喜你过关啦！');await eye('joy');
+    assert.equal(await caption.textContent(),'先歇一会儿。恭喜你过关啦！');
+    await change('#room-fairy');await eye('joy');await geometry();
+    await ask('我也是。');await expectText('再说一次？');await eye('curious');
+    assert.equal(requests[1].at(-2).content,'先歇一会儿。恭喜你过关啦！');
+    assert.equal(requests.length,2);assert.deepEqual(errs,[]);
+    await caption.click();await eye('idle');
+    console.log('PASS expression cues across real extension, wallpaper, camera change, clean context and dismissal');
+    return;
+  }
   if(autoSearch){
     assert.equal(await ui('search').getAttribute('aria-pressed'),'false');
     await draft.fill('绝区零现在池子里有谁？');
@@ -203,7 +457,7 @@ async function main(){
     await ui('refs').click();
     await ask('晚上好');await expectText('你好，主人');
     assert.ok(await ui('web').isHidden());
-    await keyboard();await ui('search').click();await ask('不要联网，今天的新闻');
+    await keyboard();await ui('tools').click();await ui('search').click();await ask('不要联网，今天的新闻');
     await expectText('本次没有联网');
     assert.ok(await ui('web').isHidden());
     await ask('我想了解《绝区零》近期有哪些新内容。');await expectText('想看角色卡池还是游戏活动');
@@ -242,12 +496,26 @@ async function main(){
       await p.waitForSelector('html[data-screen=original]:not([data-tuning])');
     };
     await draft.press('Escape');await input.waitFor({state:'hidden'});
+    const marker=path.join(tmp,'caller-nicole.dat');
+    if(process.env.CT003_TEST_WAV)fs.copyFileSync(process.env.CT003_TEST_WAV,path.join(tmp,'voice-example.wav'));
     await sleep();await drive('enableLocal');await cold();
+    if(process.env.CT003_TEST_WAV){
+      for(let n=0;n<100&&!fs.existsSync(marker);n++)await wait(250);
+      assert.ok(fs.statSync(marker).size<5000,'recognition only until wake');await cold();
+    }
     await restart('loginCheck');await cold();
     console.log('PASS save and default login do not start Python');
     await wake();assert.ok(await input.isHidden());
     const id=await running();await keyboard();assert.equal(await running(),id);
     assert.equal(await running(true),id);
+    if(process.env.CT003_TEST_WAV){
+      for(let n=0;n<180 && fs.statSync(marker).size<5000;n++)await wait(250);
+      assert.ok(fs.statSync(marker).size>5000,'wake caches a local greeting');
+      const saved=fs.readFileSync(marker);
+      assert.ok(!saved.includes('RIFF')&&!saved.includes('你好')&&!saved.includes('voice-example'));
+      assert.equal(await running(true),id);
+      console.log('PASS offline CPU analysis, encrypted greeting prepared by existing awake worker, no TTS API');
+    }
     assert.equal(requests.length,0);
     console.log('PASS restored pairing wakes before first open and keyboard shares one ready worker');
     await ask('quiet-wait');
@@ -255,9 +523,9 @@ async function main(){
     finish();await cold();await drive('idle');
     console.log('PASS sleep waits for the pending turn then releases the worker');
     await wake();await running();await keyboard();
-    await ui('volume').click();await cold();
+    await ui('tools').click();await ui('volume').click();await cold();
     await sleep();await wake();await cold();
-    await keyboard();await cold();await ui('volume').click();await running();
+    await keyboard();await cold();await ui('tools').click();await ui('volume').click();await running();
     await sleep();await cold();
     console.log('PASS muted wake and keyboard stay cold, unmute starts one load and sleep cancels it');
     await drive('loginOnly');await cold();await wake();await cold();
@@ -293,7 +561,7 @@ async function main(){
     await enter('savePrevious','已写入第1条长期记忆');
     await drive('checkNote');await snap(p,'memory-write');
     await enter('savePrevious','已经记住了');
-    await keyboard();await ui('clear').click();await ui('clear').click();await ui('clear').waitFor({state:'hidden'});
+    await keyboard();await resetContext();
     await draft.click();await enter('readNotes','1．我习惯喝无糖的茉莉茶。');
     await closeCaption();await restart('restored');await drive('checkNote');
     await enter('readNotes','1．我习惯喝无糖的茉莉茶。');
@@ -451,7 +719,7 @@ async function main(){
   assert.equal(requests.length,seq+6);
   console.log('PASS speech API 503 leaves text and memory available without regenerating');
   await keyboard();
-  await ui('clear').click();await ui('clear').click();await ui('clear').waitFor({state:'hidden'});
+  await resetContext();
   assert.equal(await draft.inputValue(),'');
   const n=requests.length;
   await ask('记住我喜欢清茶');await expectText('记住了');
@@ -471,8 +739,7 @@ async function main(){
   await draft.press('Enter');await expectText('长文已收到。');
   assert.equal(requests.at(-1).at(-1).content.length,32768);
   assert.ok(requests.at(-1)[0].content.includes('我喜欢清茶'));
-  await keyboard();await ui('clear').click();await ui('clear').click();
-  await ui('clear').waitFor({state:'hidden'});
+  await keyboard();await resetContext();
   await ask('忘记 1');await expectText('已删除第1条');
   await keyboard();
   await draft.fill('草稿');await draft.press('Escape');await input.waitFor({state:'hidden'});
@@ -497,8 +764,7 @@ async function main(){
   await drive('sendLong');await expectText('长文已收到。');
   assert.ok(requests.at(-1).at(-1).content.endsWith('结束'));
   assert.ok(requests.at(-1).at(-1).content.length>32760);
-  await keyboard();await ui('clear').click();await ui('clear').click();
-  await ui('clear').waitFor({state:'hidden'});
+  await keyboard();await resetContext();
   await draft.click();await p.waitForSelector('#fairy-input.editing');
   await drive('type');await send.click();await expectText('输入已收到。');
   await keyboard();await p.waitForSelector('#fairy-input.editing');await drive('enter');
@@ -507,7 +773,7 @@ async function main(){
   await keyboard();await p.waitForSelector('#fairy-input.editing');await drive('escape');
   await input.waitFor({state:'hidden'});await drive('hidden');await wait(470);
   await keyboard();await p.waitForSelector('#fairy-input.editing');
-  await drive('modelChange');await ui('clear').waitFor({state:'hidden'});
+  await drive('modelChange');await p.waitForSelector('#fairy-clear:disabled',{state:'attached'});
   await p.waitForFunction(()=>document.querySelector('#fairy-draft').value==='');
   await draft.click();await p.waitForSelector('#fairy-input.editing');await drive('enter');
   await input.waitFor({state:'hidden'});await expectText('输入已收到。');
@@ -541,7 +807,7 @@ async function main(){
       };
     });
     await keyboard();await p.waitForSelector('#fairy-input.editing');
-    await ui('volume').waitFor({state:'visible'});
+    await ui('tools').click();await ui('volume').waitFor({state:'visible'});await ui('tools').click();
     await drive('enter');await input.waitFor({state:'hidden'});
     await p.waitForFunction(()=>window.playback.done,null,{timeout:130000});
     await drive('played');
@@ -585,6 +851,9 @@ main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
   if(server){server.close();server.closeAllConnections();}
   if(browser)await browser.close();
   for(const name of fs.readdirSync(tmp))if(/^memory-[A-F0-9]{64}\.dat$/.test(name))fs.rmSync(path.join(tmp,name));
+  for(const name of fs.readdirSync(tmp))if(/^(?:activity|daily|voicemail|phrase-[\w-]+|mail-[a-f0-9]{32})\.dat$/.test(name))fs.rmSync(path.join(tmp,name));
+  fs.rmSync(path.join(tmp,'desk.dat'),{force:true});
   fs.rmSync(path.join(tmp,'pairing.dat'),{force:true});
+  if(calls||prewarm||fish)for(const f of ['example.wav','second.wav','voice-example.wav','caller-nicole.dat'])fs.rmSync(path.join(tmp,f),{force:true});
   fs.rmSync(path.join(tmp,'services.dat'),{force:true});fs.rmSync(runner,{force:true});fs.rmdirSync(tmp);
 });
